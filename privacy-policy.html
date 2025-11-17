@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Privacy Policy - ClipShelf for macOS</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            line-height: 1.6;
+            color: #333;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            padding: 20px;
+            min-height: 100vh;
+        }
+        
+        .container {
+            max-width: 800px;
+            margin: 40px auto;
+            background: white;
+            padding: 40px;
+            border-radius: 12px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+        }
+        
+        h1 {
+            color: #667eea;
+            font-size: 2.5em;
+            margin-bottom: 10px;
+            text-align: center;
+        }
+        
+        .last-updated {
+            text-align: center;
+            color: #666;
+            font-size: 0.9em;
+            margin-bottom: 30px;
+            padding-bottom: 20px;
+            border-bottom: 2px solid #f0f0f0;
+        }
+        
+        h2 {
+            color: #764ba2;
+            margin-top: 30px;
+            margin-bottom: 15px;
+            font-size: 1.8em;
+        }
+        
+        p, ul, ol {
+            margin-bottom: 15px;
+            color: #555;
+        }
+        
+        ul {
+            list-style-position: inside;
+        }
+        
+        ul li {
+            padding: 5px 0;
+        }
+        
+        .highlight {
+            background: #f8f9fa;
+            padding: 20px;
+            border-left: 4px solid #667eea;
+            border-radius: 4px;
+            margin: 20px 0;
+        }
+        
+        .summary {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 30px;
+            border-radius: 8px;
+            margin-top: 40px;
+            text-align: center;
+        }
+        
+        .summary h2 {
+            color: white;
+            margin-top: 0;
+        }
+        
+        .summary ul {
+            text-align: left;
+            max-width: 500px;
+            margin: 20px auto;
+        }
+        
+        .summary li {
+            margin: 10px 0;
+            font-size: 1.1em;
+        }
+        
+        .summary p {
+            color: white;
+            font-size: 1.3em;
+            font-weight: bold;
+            margin-top: 20px;
+        }
+        
+        .contact {
+            background: #f8f9fa;
+            padding: 20px;
+            border-radius: 8px;
+            margin: 20px 0;
+        }
+        
+        a {
+            color: #667eea;
+            text-decoration: none;
+        }
+        
+        a:hover {
+            text-decoration: underline;
+        }
+        
+        @media (max-width: 768px) {
+            .container {
+                padding: 20px;
+                margin: 20px auto;
+            }
+            
+            h1 {
+                font-size: 2em;
+            }
+            
+            h2 {
+                font-size: 1.5em;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🔒 Privacy Policy</h1>
+        <p class="last-updated"><strong>Last Updated:</strong> November 17, 2025</p>
+        
+        <h2>Overview</h2>
+        <p>ClipShelf is a local clipboard manager for macOS that helps you manage your clipboard history. Your privacy is our top priority.</p>
+        
+        <div class="highlight">
+            <h2>Data Collection</h2>
+            <p><strong>We do NOT collect, transmit, or share any of your data.</strong> Specifically:</p>
+            <ul>
+                <li>❌ No data sent to external servers</li>
+                <li>❌ No analytics or tracking</li>
+                <li>❌ No user accounts or registration</li>
+                <li>❌ No third-party services or SDKs</li>
+                <li>❌ No advertisements</li>
+                <li>❌ No internet connection required or used</li>
+                <li>✅ <strong>All data stays on your Mac</strong></li>
+            </ul>
+        </div>
+        
+        <h2>Data Storage</h2>
+        <ul>
+            <li><strong>Local Only:</strong> Clipboard history is stored locally on your Mac using a SQLite database in your application support folder</li>
+            <li><strong>No Cloud Sync:</strong> Data never leaves your device</li>
+            <li><strong>No Backup:</strong> We don't back up your data to external servers</li>
+            <li><strong>Full Control:</strong> You can delete all data anytime via the app</li>
+            <li><strong>Unlimited Storage:</strong> Store as many clipboard items as you want - everything stays local</li>
+        </ul>
+        
+        <h2>What Data is Stored</h2>
+        <p>The app stores clipboard data locally on your device, including:</p>
+        <ul>
+            <li><strong>Text:</strong> Plain text and rich text (RTF) clipboard content</li>
+            <li><strong>Images:</strong> Screenshots and copied images (compressed and optimized)</li>
+            <li><strong>Metadata:</strong> Timestamps and pin status for organizing your clipboard history</li>
+            <li><strong>Preferences:</strong> Your app settings (theme, hotkey, image size limits, etc.)</li>
+        </ul>
+        <p>All this data is stored in a local SQLite database that never leaves your Mac.</p>
+        
+        <h2>What We Access</h2>
+        <p>To provide clipboard management functionality, the app accesses:</p>
+        <ol>
+            <li><strong>System Clipboard:</strong> We monitor your clipboard to save history locally on your Mac</li>
+            <li><strong>Keyboard Events:</strong> We monitor global hotkeys (e.g., ⌘⇧V) to show/hide the app when requested</li>
+            <li><strong>Local Storage:</strong> We save preferences and clipboard history to your Mac's application support folder</li>
+        </ol>
+        <p>These permissions are explained in system dialogs when you first use the app. You must grant these permissions for the app to function.</p>
+        
+        <h2>Your Data Rights</h2>
+        <ul>
+            <li><strong>View:</strong> All your data is visible in the app interface</li>
+            <li><strong>Delete:</strong> Clear clipboard history anytime via the app menu or individual item deletion</li>
+            <li><strong>Export:</strong> Your data is stored in standard SQLite format and can be accessed if needed</li>
+            <li><strong>Uninstall:</strong> Removing the app and its application support folder deletes all stored data</li>
+            <li><strong>Privacy Mode:</strong> Delete sensitive data on demand</li>
+        </ul>
+        
+        <h2>Data Retention</h2>
+        <ul>
+            <li>Clipboard history is kept indefinitely until you delete it or uninstall the app</li>
+            <li>You can configure maximum image size limits in Settings</li>
+            <li>Pin important items to keep them at the top of your history</li>
+            <li>No automatic deletion or expiration</li>
+            <li>No data is retained after uninstallation (delete application support folder to remove all traces)</li>
+        </ul>
+        
+        <h2>Security</h2>
+        <ul>
+            <li>All data is stored locally using macOS security features and SQLite database</li>
+            <li>App runs in macOS sandbox (App Store version)</li>
+            <li>No network connections or external communication whatsoever</li>
+            <li>No encryption needed (data never transmitted over network)</li>
+            <li>Your clipboard data is as secure as your Mac</li>
+        </ul>
+        
+        <h2>Children's Privacy</h2>
+        <p>We do not collect data from anyone, including children. All data stays on the user's device. The app is safe for users of all ages.</p>
+        
+        <h2>Third-Party Services</h2>
+        <p>We do not use any third-party services, analytics, crash reporting, or tracking tools. The app is completely self-contained.</p>
+        
+        <h2>Changes to This Policy</h2>
+        <p>We may update this privacy policy occasionally to reflect app improvements or legal requirements. Changes will be posted here with a new "Last Updated" date. Continued use of the app constitutes acceptance of any changes.</p>
+        
+        <div class="contact">
+            <h2>Contact</h2>
+            <p>For questions or concerns about this privacy policy, contact:</p>
+            <p><strong>Developer:</strong> Jerome Planken<br>
+            <strong>Email:</strong> <a href="mailto:jeromeplanken@gmail.com">jeromeplanken@gmail.com</a><br>
+            <strong>GitHub:</strong> <a href="https://github.com/JeromeoP" target="_blank">github.com/JeromeoP</a><br>
+            <strong>Privacy Policy:</strong> <a href="https://jeromeop.github.io/clipboard-privacy/" target="_blank">jeromeop.github.io/clipboard-privacy</a></p>
+        </div>
+        
+        <div class="summary">
+            <h2>Summary (tl;dr)</h2>
+            <ul>
+                <li>✅ Your clipboard data never leaves your Mac</li>
+                <li>✅ We don't collect, track, or share anything</li>
+                <li>✅ No internet connection used</li>
+                <li>✅ You have full control over your data</li>
+                <li>✅ Delete anytime</li>
+                <li>✅ Store unlimited history locally</li>
+            </ul>
+            <p>This is a 100% local-only app. Period.</p>
+        </div>
+    </div>
+</body>
+</html>
+

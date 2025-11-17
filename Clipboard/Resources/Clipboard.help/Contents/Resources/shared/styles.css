@@ -1,0 +1,139 @@
+/* Base styles */
+:root {
+    --text-color: #1d1d1f;
+    --background-color: #ffffff;
+    --link-color: #0066cc;
+    --border-color: #d2d2d7;
+    --header-background: #f5f5f7;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --text-color: #f5f5f7;
+        --background-color: #1d1d1f;
+        --link-color: #2997ff;
+        --border-color: #424245;
+        --header-background: #2d2d2d;
+    }
+}
+
+body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.5;
+    color: var(--text-color);
+    background-color: var(--background-color);
+    margin: 0;
+    padding: 20px;
+    max-width: 800px;
+    margin: 0 auto;
+}
+
+/* Typography */
+h1 {
+    font-size: 2em;
+    margin-bottom: 1em;
+}
+
+h2 {
+    font-size: 1.5em;
+    margin-top: 1.5em;
+    margin-bottom: 0.5em;
+}
+
+h3 {
+    font-size: 1.2em;
+    margin-top: 1.2em;
+}
+
+/* Links */
+a {
+    color: var(--link-color);
+    text-decoration: none;
+}
+
+a:hover {
+    text-decoration: underline;
+}
+
+/* Navigation */
+nav {
+    background-color: var(--header-background);
+    padding: 20px;
+    border-radius: 10px;
+    margin-bottom: 30px;
+}
+
+nav ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+
+nav li {
+    margin: 10px 0;
+}
+
+/* Lists */
+ul, ol {
+    padding-left: 20px;
+    margin: 1em 0;
+}
+
+li {
+    margin: 0.5em 0;
+}
+
+/* Code blocks */
+code {
+    font-family: SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    background-color: var(--header-background);
+    padding: 2px 4px;
+    border-radius: 4px;
+}
+
+/* Images */
+img {
+    max-width: 100%;
+    height: auto;
+    border-radius: 5px;
+    margin: 1em 0;
+}
+
+/* Keyboard shortcuts */
+kbd {
+    font-family: SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    background-color: var(--header-background);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    padding: 2px 6px;
+    font-size: 0.9em;
+}
+
+/* Notes and tips */
+.note, .tip {
+    background-color: var(--header-background);
+    border-left: 4px solid var(--link-color);
+    padding: 15px;
+    margin: 1em 0;
+    border-radius: 0 5px 5px 0;
+}
+
+.note::before {
+    content: "Note: ";
+    font-weight: bold;
+}
+
+.tip::before {
+    content: "Tip: ";
+    font-weight: bold;
+}
+
+/* Footer */
+footer {
+    margin-top: 40px;
+    padding-top: 20px;
+    border-top: 1px solid var(--border-color);
+    text-align: center;
+    font-size: 0.9em;
+    color: #86868b;
+} 

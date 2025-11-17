@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.jeromeplanken.Clipboard.help</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleName</key>
+    <string>Clipboard Help</string>
+    <key>CFBundlePackageType</key>
+    <string>BNDL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0</string>
+    <key>CFBundleSignature</key>
+    <string>hbwr</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>HPDBookAccessPath</key>
+    <string>index.html</string>
+    <key>HPDBookIndexPath</key>
+    <string>search.helpindex</string>
+    <key>HPDBookTitle</key>
+    <string>Clipboard Help</string>
+    <key>HPDBookType</key>
+    <string>3</string>
+    <key>HPDBookKBProduct</key>
+    <string>clipboard1</string>
+    <key>HPDBookIconPath</key>
+    <string>shared/icon.png</string>
+</dict>
+</plist> 

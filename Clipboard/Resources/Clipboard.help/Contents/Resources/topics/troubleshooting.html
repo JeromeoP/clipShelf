@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Troubleshooting - Clipboard Help</title>
+    <link rel="stylesheet" href="../shared/styles.css">
+</head>
+<body>
+    <header>
+        <h1>Troubleshooting</h1>
+    </header>
+
+    <nav>
+        <a href="../index.html">← Back to Help Home</a>
+    </nav>
+
+    <main>
+        <section>
+            <h2>Common Issues</h2>
+            
+            <h3>Clipboard History Not Updating</h3>
+            <p>If new items aren't appearing in your history:</p>
+            <ol>
+                <li>Check if Clipboard is running in the menu bar</li>
+                <li>Ensure you haven't reached the maximum history size</li>
+                <li>Verify the app isn't excluded in System Settings → Privacy & Security → Accessibility</li>
+                <li>Try quitting and reopening the app</li>
+            </ol>
+
+            <h3>Keyboard Shortcut Not Working</h3>
+            <p>If the shortcut (<kbd>⌘</kbd> + <kbd>⇧</kbd> + <kbd>V</kbd>) isn't responding:</p>
+            <ol>
+                <li>Check if the shortcut conflicts with another app</li>
+                <li>Verify Clipboard has accessibility permissions</li>
+                <li>Try setting a different shortcut in Preferences</li>
+                <li>Restart your computer if the issue persists</li>
+            </ol>
+            
+            <div class="note">
+                Some apps may override global shortcuts while they're active.
+            </div>
+        </section>
+
+        <section>
+            <h2>Performance Issues</h2>
+            
+            <h3>High Memory Usage</h3>
+            <p>If Clipboard is using too much memory:</p>
+            <ul>
+                <li>Reduce the maximum history size in Preferences</li>
+                <li>Clear old history items manually</li>
+                <li>Enable automatic cleanup of old items</li>
+                <li>Restart the app to clear the memory cache</li>
+            </ul>
+
+            <h3>Slow Response Time</h3>
+            <p>If the app feels slow:</p>
+            <ul>
+                <li>Reduce the number of stored items</li>
+                <li>Clear the clipboard history</li>
+                <li>Check if large images are in your history</li>
+                <li>Verify system resources aren't constrained</li>
+            </ul>
+        </section>
+
+        <section>
+            <h2>Permission Issues</h2>
+            <h3>Required Permissions</h3>
+            <p>Clipboard needs these permissions to function:</p>
+            <ul>
+                <li>Accessibility (for keyboard shortcuts)</li>
+                <li>Clipboard access (for monitoring changes)</li>
+            </ul>
+
+            <h3>Granting Permissions</h3>
+            <ol>
+                <li>Open System Settings</li>
+                <li>Go to Privacy & Security</li>
+                <li>Find Clipboard in the Accessibility section</li>
+                <li>Enable the toggle switch</li>
+            </ol>
+            
+            <div class="tip">
+                You may need to unlock the padlock with your admin password to make changes.
+            </div>
+        </section>
+
+        <section>
+            <h2>Resetting the App</h2>
+            <p>If you're experiencing persistent issues, try these steps:</p>
+            <ol>
+                <li>Quit Clipboard</li>
+                <li>Open Finder</li>
+                <li>Press <kbd>⌘</kbd> + <kbd>⇧</kbd> + <kbd>G</kbd></li>
+                <li>Go to <code>~/Library/Preferences</code></li>
+                <li>Delete <code>com.clipboard.app.plist</code></li>
+                <li>Restart Clipboard</li>
+            </ol>
+            
+            <div class="note">
+                This will reset all preferences to default values.
+            </div>
+        </section>
+
+        <section>
+            <h2>Still Need Help?</h2>
+            <p>If you're still experiencing issues:</p>
+            <ul>
+                <li>Check the app version is up to date</li>
+                <li>Review system requirements</li>
+                <li>Contact support with error details</li>
+                <li>Include steps to reproduce the issue</li>
+            </ul>
+        </section>
+    </main>
+
+    <footer>
+        <p>Copyright © 2024 Clipboard. All rights reserved.</p>
+    </footer>
+</body>
+</html> 

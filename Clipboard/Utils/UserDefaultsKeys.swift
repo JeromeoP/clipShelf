@@ -14,6 +14,8 @@ extension UserDefaults {
         static let pinnedClipboardItems = "PinnedClipboardItems"
         static let pinShortcut = "PinShortcut"
         static let unpinShortcut = "UnpinShortcut"
+        static let editShortcut = "EditShortcut"
+        static let hasRequestedReviewAfterOnboarding = "HasRequestedReviewAfterOnboarding"
     }
     
     // MARK: - Convenience Accessors
@@ -21,6 +23,11 @@ extension UserDefaults {
     var appShortcut: String {
         get { string(forKey: Keys.appShortcut) ?? "⌘ ⇧ V" }
         set { set(newValue, forKey: Keys.appShortcut) }
+    }
+
+    var launchAtLoginEnabled: Bool {
+        get { bool(forKey: Keys.launchAtLogin) }
+        set { set(newValue, forKey: Keys.launchAtLogin) }
     }
     
     var maxImageSize: Int {
@@ -59,6 +66,16 @@ extension UserDefaults {
     var unpinShortcut: String {
         get { string(forKey: Keys.unpinShortcut) ?? "U" }
         set { set(newValue, forKey: Keys.unpinShortcut) }
+    }
+    
+    var editShortcut: String {
+        get { string(forKey: Keys.editShortcut) ?? "E" }
+        set { set(newValue, forKey: Keys.editShortcut) }
+    }
+
+    var hasRequestedReviewAfterOnboarding: Bool {
+        get { bool(forKey: Keys.hasRequestedReviewAfterOnboarding) }
+        set { set(newValue, forKey: Keys.hasRequestedReviewAfterOnboarding) }
     }
 }
 

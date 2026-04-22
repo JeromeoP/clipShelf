@@ -2,18 +2,17 @@ import Cocoa
 
 /// Handles search indexing and filtering for clipboard items
 final class ClipboardSearchEngine {
-    // Cache for searchable text to avoid repeated computation (especially for richText)
     private var searchableTextCache: [Int: String] = [:]
     private let searchDebounceMs: TimeInterval = 0.05
     
-    /// Build search cache (pre-compute searchable text for performance)
-    func buildIndex(from items: [ClipboardItem]) {
-        // Clear old cache
+    func buildIndex(from items: [ClipboardItem], pinLabels: [ClipboardItem: String] = [:]) {
         searchableTextCache.removeAll(keepingCapacity: true)
         
-        // Pre-compute and cache searchable text for all items
         for (index, item) in items.enumerated() {
-            let searchableText = item.searchableText.lowercased()
+            var searchableText = item.searchableText
+            if let label = pinLabels[item] {
+                searchableText += " " + label
+            }
             if !searchableText.isEmpty {
                 searchableTextCache[index] = searchableText
             }
@@ -22,9 +21,8 @@ final class ClipboardSearchEngine {
         Logger.log("Built search cache for \(searchableTextCache.count) items", category: Logger.ui)
     }
     
-    /// Perform optimized substring search using cached searchable text
-    func search(query: String, pinnedItems: [ClipboardItem], unpinnedItems: [ClipboardItem]) -> (pinned: [ClipboardItem], unpinned: [ClipboardItem]) {
-        let trimmedQuery = query.trimmingCharacters(in: .whitespaces).lowercased()
+    func search(query: String, pinnedItems: [ClipboardItem], unpinnedItems: [ClipboardItem], pinLabels: [ClipboardItem: String] = [:]) -> (pinned: [ClipboardItem], unpinned: [ClipboardItem]) {
+        let trimmedQuery = query.trimmingCharacters(in: .whitespaces)
         
         guard !trimmedQuery.isEmpty else {
             return (pinned: [], unpinned: [])
@@ -32,19 +30,21 @@ final class ClipboardSearchEngine {
         
         let allItems = pinnedItems + unpinnedItems
         
-        // Use cached searchable text for faster substring search
         var substringMatches = Set<Int>()
         for index in 0..<allItems.count {
-            // Use cache if available, otherwise compute on the fly
             let searchableText: String
             if let cached = searchableTextCache[index] {
                 searchableText = cached
             } else {
-                searchableText = allItems[index].searchableText.lowercased()
-                searchableTextCache[index] = searchableText
+                var text = allItems[index].searchableText
+                if let label = pinLabels[allItems[index]] {
+                    text += " " + label
+                }
+                searchableTextCache[index] = text
+                searchableText = text
             }
             
-            if searchableText.contains(trimmedQuery) {
+            if searchableText.localizedStandardContains(trimmedQuery) {
                 substringMatches.insert(index)
             }
         }
@@ -53,7 +53,6 @@ final class ClipboardSearchEngine {
             return (pinned: [], unpinned: [])
         }
         
-        // Separate pinned and unpinned results
         var pinnedResults: [ClipboardItem] = []
         var unpinnedResults: [ClipboardItem] = []
         

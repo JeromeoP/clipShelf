@@ -12,6 +12,8 @@ enum Logger {
     static let ui = OSLog(subsystem: subsystem, category: "ui")
     static let fileSystem = OSLog(subsystem: subsystem, category: "filesystem")
     static let general = OSLog(subsystem: subsystem, category: "general")
+
+    private static let performanceThresholdMs: Double = 100
     
     /// Log levels for different types of messages
     enum Level {
@@ -35,7 +37,7 @@ enum Logger {
     /// Log a message with the specified level and category
     static func log(_ message: String, level: Level = .info, category: OSLog = general, error: Error? = nil) {
         var logMessage = message
-        if let error = error {
+        if let error {
             logMessage += " Error: \(error.localizedDescription)"
         }
         
@@ -77,5 +79,35 @@ enum Logger {
         log("OS Version: \(osVersion)", level: .debug, category: general)
         log("Device: \(deviceName)", level: .debug, category: general)
         log("App Version: \(appVersion) (\(buildNumber))", level: .debug, category: general)
+    }
+
+    /// Lightweight performance timer for objective measurements.
+    /// Usage:
+    /// let end = Logger.startTiming("Open Settings", category: Logger.ui)
+    /// ... work ...
+    /// end()
+    @discardableResult
+    static func startTiming(_ label: String, category: OSLog = general) -> () -> Void {
+        #if DEBUG
+        let start = CFAbsoluteTimeGetCurrent()
+        return {
+            let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
+            let level: Level = elapsedMs > performanceThresholdMs ? .warning : .debug
+            log("[PERF] \(label): \(elapsedMs.formatted(.number.precision(.fractionLength(1)))) ms", level: level, category: category)
+        }
+        #else
+        return {}
+        #endif
+    }
+
+    /// Convenience sync wrapper for measured blocks.
+    static func measure<T>(_ label: String, category: OSLog = general, block: () -> T) -> T {
+        #if DEBUG
+        let end = startTiming(label, category: category)
+        defer { end() }
+        return block()
+        #else
+        return block()
+        #endif
     }
 } 

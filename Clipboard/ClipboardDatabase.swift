@@ -14,7 +14,7 @@ final class ClipboardDatabase {
     // Helper to calculate SHA256 hash for data (for duplicate detection)
     private func calculateHash(for data: Data) -> String {
         let hash = SHA256.hash(data: data)
-        return hash.compactMap { String(format: "%02x", $0) }.joined()
+        return Data(hash).map { String($0, radix: 16, uppercase: false).padding(toLength: 2, withPad: "0", startingAt: 0) }.joined()
     }
     
     init() throws {
@@ -34,10 +34,14 @@ final class ClipboardDatabase {
         
         Logger.log("Database path: \(databasePath)", category: Logger.clipboard)
         
-        // Open database
-        if sqlite3_open(databasePath, &db) != SQLITE_OK {
+        // Open database with FULLMUTEX so one connection is safe across threads.
+        let openFlags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        if sqlite3_open_v2(databasePath, &db, openFlags, nil) != SQLITE_OK {
             throw DatabaseError.cannotOpenDatabase
         }
+        
+        // Enable performance optimizations
+        try enableOptimizations()
         
         // Create tables if they don't exist
         try createTables()
@@ -50,6 +54,40 @@ final class ClipboardDatabase {
     
     deinit {
         sqlite3_close(db)
+    }
+    
+    private func enableOptimizations() throws {
+        // Enable WAL mode for better concurrency and performance
+        // WAL allows readers and writers to work simultaneously
+        if sqlite3_exec(db, "PRAGMA journal_mode=WAL;", nil, nil, nil) != SQLITE_OK {
+            Logger.log("Failed to enable WAL mode", level: .warning, category: Logger.clipboard)
+        } else {
+            Logger.log("WAL mode enabled for database", category: Logger.clipboard)
+        }
+        
+        // Set synchronous to NORMAL for better performance (still safe with WAL)
+        // FULL is overkill for most use cases and much slower
+        if sqlite3_exec(db, "PRAGMA synchronous=NORMAL;", nil, nil, nil) != SQLITE_OK {
+            Logger.log("Failed to set synchronous mode", level: .warning, category: Logger.clipboard)
+        }
+        
+        // Increase cache size to 10MB (default is ~2MB)
+        // More cache = fewer disk reads for frequently accessed data
+        if sqlite3_exec(db, "PRAGMA cache_size=-10000;", nil, nil, nil) != SQLITE_OK {
+            Logger.log("Failed to set cache size", level: .warning, category: Logger.clipboard)
+        }
+        
+        // Enable memory-mapped I/O for faster reads (256MB limit)
+        if sqlite3_exec(db, "PRAGMA mmap_size=268435456;", nil, nil, nil) != SQLITE_OK {
+            Logger.log("Failed to enable mmap", level: .warning, category: Logger.clipboard)
+        }
+        
+        // Set temp store to memory for faster temporary operations
+        if sqlite3_exec(db, "PRAGMA temp_store=MEMORY;", nil, nil, nil) != SQLITE_OK {
+            Logger.log("Failed to set temp store", level: .warning, category: Logger.clipboard)
+        }
+        
+        Logger.log("Database performance optimizations applied", category: Logger.clipboard)
     }
     
     private func createTables() throws {
@@ -68,9 +106,16 @@ final class ClipboardDatabase {
             UNIQUE(item_type, content_text, url, file_path)
         );
         
+        CREATE TABLE IF NOT EXISTS collections (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0
+        );
+        
         CREATE INDEX IF NOT EXISTS idx_timestamp ON clipboard_items(timestamp DESC);
         CREATE INDEX IF NOT EXISTS idx_pinned ON clipboard_items(is_pinned, pin_order);
         CREATE INDEX IF NOT EXISTS idx_type ON clipboard_items(item_type);
+        CREATE INDEX IF NOT EXISTS idx_unpinned_timestamp ON clipboard_items(is_pinned, timestamp DESC);
         """
         
         if sqlite3_exec(db, createTableSQL, nil, nil, nil) != SQLITE_OK {
@@ -103,6 +148,61 @@ final class ClipboardDatabase {
         
         // Migration 2: Calculate hashes for existing images and rich text
         try populateExistingHashes()
+        
+        // Migration 3: Add pin_label column for annotating pinned items
+        if !columnExists(table: "clipboard_items", column: "pin_label") {
+            Logger.log("Running migration: Adding pin_label column", category: Logger.clipboard)
+            let alterSQL = "ALTER TABLE clipboard_items ADD COLUMN pin_label TEXT"
+            
+            if sqlite3_exec(db, alterSQL, nil, nil, nil) != SQLITE_OK {
+                let errorMessage = String(cString: sqlite3_errmsg(db))
+                Logger.log("Error adding pin_label column: \(errorMessage)", level: .error, category: Logger.clipboard)
+                throw DatabaseError.cannotCreateTable
+            }
+            
+            Logger.log("Migration completed: pin_label column added", category: Logger.clipboard)
+        }
+        
+        // Migration 4: Add collection_id column and seed default collection
+        if !columnExists(table: "clipboard_items", column: "collection_id") {
+            Logger.log("Running migration: Adding collection_id column and collections table", category: Logger.clipboard)
+            
+            let alterSQL = "ALTER TABLE clipboard_items ADD COLUMN collection_id TEXT"
+            if sqlite3_exec(db, alterSQL, nil, nil, nil) != SQLITE_OK {
+                let errorMessage = String(cString: sqlite3_errmsg(db))
+                Logger.log("Error adding collection_id column: \(errorMessage)", level: .error, category: Logger.clipboard)
+                throw DatabaseError.cannotCreateTable
+            }
+            
+            let indexSQL = "CREATE INDEX IF NOT EXISTS idx_collection ON clipboard_items(collection_id)"
+            sqlite3_exec(db, indexSQL, nil, nil, nil)
+            
+            // Assign existing pinned items to the default "pinned" collection
+            let updateSQL = "UPDATE clipboard_items SET collection_id = 'pinned' WHERE is_pinned = 1 AND collection_id IS NULL"
+            sqlite3_exec(db, updateSQL, nil, nil, nil)
+            
+            Logger.log("Migration completed: collection_id column added", category: Logger.clipboard)
+        }
+        
+        // Seed the default collection if it doesn't exist
+        try seedDefaultCollection()
+    }
+    
+    private func seedDefaultCollection() throws {
+        let checkSQL = "SELECT COUNT(*) FROM collections WHERE id = 'pinned'"
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        
+        guard sqlite3_prepare_v2(db, checkSQL, -1, &statement, nil) == SQLITE_OK else { return }
+        
+        if sqlite3_step(statement) == SQLITE_ROW, sqlite3_column_int(statement, 0) == 0 {
+            let insertSQL = "INSERT INTO collections (id, name, sort_order) VALUES ('pinned', 'Pinned', 0)"
+            if sqlite3_exec(db, insertSQL, nil, nil, nil) != SQLITE_OK {
+                Logger.log("Failed to seed default collection", level: .warning, category: Logger.clipboard)
+            } else {
+                Logger.log("Seeded default 'Pinned' collection", category: Logger.clipboard)
+            }
+        }
     }
     
     private func populateExistingHashes() throws {
@@ -186,8 +286,10 @@ final class ClipboardDatabase {
     // MARK: - Insert/Update Operations
     
     func insertOrMoveToTop(_ item: ClipboardItem) throws -> ItemInsertResult {
+        let precomputedHash = contentHashIfNeeded(for: item)
+
         // Check if item already exists
-        if let existingId = try findExistingItem(item) {
+        if let existingId = try findExistingItem(item, precomputedHash: precomputedHash) {
             // Update timestamp to move to top
             let updateSQL = "UPDATE clipboard_items SET timestamp = ? WHERE id = ?"
             var statement: OpaquePointer?
@@ -198,7 +300,7 @@ final class ClipboardDatabase {
                 throw DatabaseError.prepareFailed
             }
             
-            sqlite3_bind_double(statement, 1, Date().timeIntervalSince1970)
+            sqlite3_bind_double(statement, 1, Date.now.timeIntervalSince1970)
             sqlite3_bind_int64(statement, 2, existingId)
             
             if sqlite3_step(statement) != SQLITE_DONE {
@@ -222,8 +324,8 @@ final class ClipboardDatabase {
             throw DatabaseError.prepareFailed
         }
         
-        try bindClipboardItem(item, to: statement)
-        sqlite3_bind_double(statement, 8, Date().timeIntervalSince1970)
+        try bindClipboardItem(item, to: statement, precomputedHash: precomputedHash)
+        sqlite3_bind_double(statement, 8, Date.now.timeIntervalSince1970)
         
         if sqlite3_step(statement) != SQLITE_DONE {
             let errorMessage = String(cString: sqlite3_errmsg(db))
@@ -235,7 +337,7 @@ final class ClipboardDatabase {
         return .inserted(newId)
     }
     
-    private func bindClipboardItem(_ item: ClipboardItem, to statement: OpaquePointer?) throws {
+    private func bindClipboardItem(_ item: ClipboardItem, to statement: OpaquePointer?, precomputedHash: String? = nil) throws {
         switch item {
         case .text(let text):
             sqlite3_bind_text(statement, 1, "text", -1, SQLITE_TRANSIENT)
@@ -254,7 +356,7 @@ final class ClipboardDatabase {
                 sqlite3_bind_blob(statement, 3, pointer, Int32(data.count), SQLITE_TRANSIENT)
             }
             // Calculate and bind hash for duplicate detection
-            let hash = calculateHash(for: data)
+            let hash = precomputedHash ?? calculateHash(for: data)
             sqlite3_bind_text(statement, 4, hash, -1, SQLITE_TRANSIENT)
             sqlite3_bind_null(statement, 5)
             sqlite3_bind_null(statement, 6)
@@ -267,9 +369,15 @@ final class ClipboardDatabase {
             sqlite3_bind_null(statement, 4) // content_hash
             sqlite3_bind_text(statement, 5, urlString, -1, SQLITE_TRANSIENT)
             sqlite3_bind_null(statement, 6)
-            if let metadata = metadata, let metadataJSON = try? JSONEncoder().encode(metadata) {
-                let metadataString = String(data: metadataJSON, encoding: .utf8)
-                sqlite3_bind_text(statement, 7, metadataString, -1, SQLITE_TRANSIENT)
+            if let metadata {
+                do {
+                    let metadataJSON = try JSONEncoder().encode(metadata)
+                    let metadataString = String(data: metadataJSON, encoding: .utf8)
+                    sqlite3_bind_text(statement, 7, metadataString, -1, SQLITE_TRANSIENT)
+                } catch {
+                    Logger.log("Failed to encode URL metadata: \(error.localizedDescription)", level: .warning, category: Logger.clipboard)
+                    sqlite3_bind_null(statement, 7)
+                }
             } else {
                 sqlite3_bind_null(statement, 7)
             }
@@ -281,10 +389,12 @@ final class ClipboardDatabase {
             sqlite3_bind_null(statement, 4) // content_hash
             sqlite3_bind_null(statement, 5)
             sqlite3_bind_text(statement, 6, fileURL.path, -1, SQLITE_TRANSIENT)
-            if let metadataJSON = try? JSONEncoder().encode(metadata) {
+            do {
+                let metadataJSON = try JSONEncoder().encode(metadata)
                 let metadataString = String(data: metadataJSON, encoding: .utf8)
                 sqlite3_bind_text(statement, 7, metadataString, -1, SQLITE_TRANSIENT)
-            } else {
+            } catch {
+                Logger.log("Failed to encode file metadata: \(error.localizedDescription)", level: .warning, category: Logger.clipboard)
                 sqlite3_bind_null(statement, 7)
             }
             
@@ -296,7 +406,7 @@ final class ClipboardDatabase {
                 sqlite3_bind_blob(statement, 3, pointer, Int32(data.count), SQLITE_TRANSIENT)
             }
             // Calculate and bind hash for duplicate detection
-            let hash = calculateHash(for: data)
+            let hash = precomputedHash ?? calculateHash(for: data)
             sqlite3_bind_text(statement, 4, hash, -1, SQLITE_TRANSIENT)
             sqlite3_bind_null(statement, 5)
             sqlite3_bind_null(statement, 6)
@@ -309,16 +419,33 @@ final class ClipboardDatabase {
             sqlite3_bind_null(statement, 4) // content_hash
             sqlite3_bind_null(statement, 5)
             sqlite3_bind_null(statement, 6)
-            if let metadata = metadata, let metadataJSON = try? JSONEncoder().encode(metadata) {
-                let metadataString = String(data: metadataJSON, encoding: .utf8)
-                sqlite3_bind_text(statement, 7, metadataString, -1, SQLITE_TRANSIENT)
+            if let metadata {
+                do {
+                    let metadataJSON = try JSONEncoder().encode(metadata)
+                    let metadataString = String(data: metadataJSON, encoding: .utf8)
+                    sqlite3_bind_text(statement, 7, metadataString, -1, SQLITE_TRANSIENT)
+                } catch {
+                    Logger.log("Failed to encode code metadata: \(error.localizedDescription)", level: .warning, category: Logger.clipboard)
+                    sqlite3_bind_null(statement, 7)
+                }
             } else {
                 sqlite3_bind_null(statement, 7)
             }
         }
     }
+
+    private func contentHashIfNeeded(for item: ClipboardItem) -> String? {
+        switch item {
+        case .image(let imageData):
+            return calculateHash(for: imageData)
+        case .richText(let richTextData):
+            return calculateHash(for: richTextData)
+        default:
+            return nil
+        }
+    }
     
-    private func findExistingItem(_ item: ClipboardItem) throws -> Int64? {
+    private func findExistingItem(_ item: ClipboardItem, precomputedHash: String? = nil) throws -> Int64? {
         var sql: String = ""
         var compareValue: String? = nil
         
@@ -337,12 +464,12 @@ final class ClipboardDatabase {
             compareValue = code
         case .image(let imageData):
             // For images, compare by content hash (fast and reliable)
-            let hash = calculateHash(for: imageData)
+            let hash = precomputedHash ?? calculateHash(for: imageData)
             sql = "SELECT id FROM clipboard_items WHERE item_type = 'image' AND content_hash = ? LIMIT 1"
             compareValue = hash
-        case .richText(let rtfData):
+        case .richText(let richTextData):
             // For rich text, compare by content hash
-            let hash = calculateHash(for: rtfData)
+            let hash = precomputedHash ?? calculateHash(for: richTextData)
             sql = "SELECT id FROM clipboard_items WHERE item_type = 'richText' AND content_hash = ? LIMIT 1"
             compareValue = hash
         }
@@ -367,27 +494,65 @@ final class ClipboardDatabase {
     
     // MARK: - Query Operations
     
-    func fetchUnpinnedItems(limit: Int, offset: Int) throws -> [ClipboardItem] {
-        let sql = """
+    func fetchUnpinnedItems(limit: Int? = nil, offset: Int = 0) throws -> [ClipboardItem] {
+        var sql = """
         SELECT item_type, content_text, content_data, url, file_path, metadata
         FROM clipboard_items
         WHERE is_pinned = 0
         ORDER BY timestamp DESC
-        LIMIT ? OFFSET ?
         """
         
-        return try executeQuery(sql: sql, limit: limit, offset: offset)
+        if let limit {
+            sql += " LIMIT ? OFFSET ?"
+            return try executeQuery(sql: sql, limit: limit, offset: offset)
+        } else {
+            // No limit - fetch all items
+            return try executeQuery(sql: sql, limit: nil, offset: nil)
+        }
     }
     
     func fetchPinnedItems() throws -> [ClipboardItem] {
-        let sql = """
-        SELECT item_type, content_text, content_data, url, file_path, metadata
-        FROM clipboard_items
-        WHERE is_pinned = 1
-        ORDER BY pin_order ASC, timestamp DESC
-        """
+        return try fetchPinnedItemsWithLabels().map(\.0)
+    }
+    
+    func fetchPinnedItemsWithLabels(collectionId: String? = nil) throws -> [(ClipboardItem, String?)] {
+        let sql: String
+        if let collectionId {
+            sql = """
+            SELECT item_type, content_text, content_data, url, file_path, metadata, pin_label
+            FROM clipboard_items
+            WHERE is_pinned = 1 AND collection_id = '\(collectionId)'
+            ORDER BY pin_order ASC, timestamp DESC
+            """
+        } else {
+            sql = """
+            SELECT item_type, content_text, content_data, url, file_path, metadata, pin_label
+            FROM clipboard_items
+            WHERE is_pinned = 1
+            ORDER BY pin_order ASC, timestamp DESC
+            """
+        }
         
-        return try executeQuery(sql: sql)
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        
+        if sqlite3_prepare_v2(db, sql, -1, &statement, nil) != SQLITE_OK {
+            throw DatabaseError.queryFailed
+        }
+        
+        var results: [(ClipboardItem, String?)] = []
+        
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if let item = parseClipboardItem(from: statement) {
+                var label: String?
+                if let labelPointer = sqlite3_column_text(statement, 6) {
+                    label = String(cString: labelPointer)
+                }
+                results.append((item, label))
+            }
+        }
+        
+        return results
     }
     
     func fetchAllItems(limit: Int? = nil, offset: Int? = nil) throws -> [ClipboardItem] {
@@ -397,9 +562,9 @@ final class ClipboardDatabase {
         ORDER BY is_pinned DESC, timestamp DESC
         """
         
-        if let limit = limit {
+        if let limit {
             sql += " LIMIT \(limit)"
-            if let offset = offset {
+            if let offset {
                 sql += " OFFSET \(offset)"
             }
         }
@@ -434,11 +599,11 @@ final class ClipboardDatabase {
         
         // Bind limit and offset if provided
         var bindIndex: Int32 = 1
-        if let limit = limit {
+        if let limit {
             sqlite3_bind_int(statement, bindIndex, Int32(limit))
             bindIndex += 1
         }
-        if let offset = offset {
+        if let offset {
             sqlite3_bind_int(statement, bindIndex, Int32(offset))
         }
         
@@ -495,11 +660,7 @@ final class ClipboardDatabase {
                         metadata = try? JSONDecoder().decode(FileMetadata.self, from: metadataData)
                     }
                 }
-                // If no metadata, create default
-                if metadata == nil {
-                    metadata = FileMetadata(fileName: fileURL.lastPathComponent)
-                }
-                return .file(fileURL, metadata!)
+                return .file(fileURL, metadata ?? FileMetadata(fileName: fileURL.lastPathComponent))
             }
             
         case "richText":
@@ -531,13 +692,11 @@ final class ClipboardDatabase {
     
     // MARK: - Pin/Unpin Operations
     
-    func togglePin(_ item: ClipboardItem) throws {
-        // Find the item first
+    func togglePin(_ item: ClipboardItem, collectionId: String = "pinned") throws {
         guard let itemId = try findExistingItem(item) else {
             throw DatabaseError.itemNotFound
         }
         
-        // Check current pin status
         let checkSQL = "SELECT is_pinned FROM clipboard_items WHERE id = ?"
         var checkStatement: OpaquePointer?
         defer { sqlite3_finalize(checkStatement) }
@@ -553,14 +712,11 @@ final class ClipboardDatabase {
             isPinned = sqlite3_column_int(checkStatement, 0) == 1
         }
         
-        // Toggle pin status
         let updateSQL: String
         if isPinned {
-            // Unpinning - update timestamp to move to top of history
-            updateSQL = "UPDATE clipboard_items SET is_pinned = 0, pin_order = NULL, timestamp = ? WHERE id = ?"
+            updateSQL = "UPDATE clipboard_items SET is_pinned = 0, pin_order = NULL, pin_label = NULL, collection_id = NULL, timestamp = ? WHERE id = ?"
         } else {
-            // Pinning - set pin_order to current timestamp for ordering
-            updateSQL = "UPDATE clipboard_items SET is_pinned = 1, pin_order = ? WHERE id = ?"
+            updateSQL = "UPDATE clipboard_items SET is_pinned = 1, pin_order = ?, collection_id = '\(collectionId)' WHERE id = ?"
         }
         
         var updateStatement: OpaquePointer?
@@ -570,17 +726,36 @@ final class ClipboardDatabase {
             throw DatabaseError.updateFailed
         }
         
-        if isPinned {
-            // Unpinning - set new timestamp to appear at top
-            sqlite3_bind_double(updateStatement, 1, Date().timeIntervalSince1970)
-            sqlite3_bind_int64(updateStatement, 2, itemId)
-        } else {
-            // Pinning
-            sqlite3_bind_double(updateStatement, 1, Date().timeIntervalSince1970)
-            sqlite3_bind_int64(updateStatement, 2, itemId)
-        }
+        let timestamp = Date.now.timeIntervalSince1970
+        sqlite3_bind_double(updateStatement, 1, timestamp)
+        sqlite3_bind_int64(updateStatement, 2, itemId)
         
         if sqlite3_step(updateStatement) != SQLITE_DONE {
+            throw DatabaseError.updateFailed
+        }
+    }
+    
+    func updatePinLabel(_ item: ClipboardItem, label: String?) throws {
+        guard let itemId = try findExistingItem(item) else {
+            throw DatabaseError.itemNotFound
+        }
+        
+        let sql = "UPDATE clipboard_items SET pin_label = ? WHERE id = ?"
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        
+        if sqlite3_prepare_v2(db, sql, -1, &statement, nil) != SQLITE_OK {
+            throw DatabaseError.updateFailed
+        }
+        
+        if let label, !label.isEmpty {
+            sqlite3_bind_text(statement, 1, label, -1, SQLITE_TRANSIENT)
+        } else {
+            sqlite3_bind_null(statement, 1)
+        }
+        sqlite3_bind_int64(statement, 2, itemId)
+        
+        if sqlite3_step(statement) != SQLITE_DONE {
             throw DatabaseError.updateFailed
         }
     }
@@ -622,16 +797,117 @@ final class ClipboardDatabase {
             throw DatabaseError.deleteFailed
         }
     }
+
+    func countImageItems() throws -> Int {
+        let sql = "SELECT COUNT(*) FROM clipboard_items WHERE item_type = 'image'"
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+
+        if sqlite3_prepare_v2(db, sql, -1, &statement, nil) != SQLITE_OK {
+            throw DatabaseError.queryFailed
+        }
+
+        if sqlite3_step(statement) == SQLITE_ROW {
+            return Int(sqlite3_column_int(statement, 0))
+        }
+
+        return 0
+    }
+
+    @discardableResult
+    func deleteAllImages() throws -> Int {
+        let imageCount = try countImageItems()
+        guard imageCount > 0 else { return 0 }
+
+        let deleteSQL = "DELETE FROM clipboard_items WHERE item_type = 'image'"
+        if sqlite3_exec(db, deleteSQL, nil, nil, nil) != SQLITE_OK {
+            throw DatabaseError.deleteFailed
+        }
+
+        return imageCount
+    }
+    
+    // MARK: - Database Maintenance
+    
+    /// Optimize database: reclaim space and rebuild indexes
+    func optimize() throws {
+        Logger.log("Starting database optimization", category: Logger.clipboard)
+        
+        // VACUUM reclaims unused space and defragments the database
+        // This can significantly reduce file size after many deletes
+        if sqlite3_exec(db, "VACUUM;", nil, nil, nil) != SQLITE_OK {
+            let errorMessage = String(cString: sqlite3_errmsg(db))
+            Logger.log("VACUUM failed: \(errorMessage)", level: .warning, category: Logger.clipboard)
+            // Don't throw - vacuum failure is not critical
+        }
+        
+        // ANALYZE updates query optimizer statistics for better performance
+        if sqlite3_exec(db, "ANALYZE;", nil, nil, nil) != SQLITE_OK {
+            let errorMessage = String(cString: sqlite3_errmsg(db))
+            Logger.log("ANALYZE failed: \(errorMessage)", level: .warning, category: Logger.clipboard)
+        }
+        
+        Logger.log("Database optimization complete", category: Logger.clipboard)
+    }
+    
+    /// Get database file size in bytes
+    func getDatabaseSize() -> Int64? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: databasePath),
+              let fileSize = attributes[.size] as? Int64 else {
+            return nil
+        }
+        return fileSize
+    }
+    
+    /// Check if database needs optimization (file size vs used space)
+    func needsOptimization() -> Bool {
+        // Check if freelist (unused pages) is >10% of database
+        let sql = "PRAGMA freelist_count;"
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            return false
+        }
+        
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            return false
+        }
+        
+        let freelistCount = sqlite3_column_int64(statement, 0)
+        
+        // Get page count
+        let pageCountSQL = "PRAGMA page_count;"
+        var pageStatement: OpaquePointer?
+        defer { sqlite3_finalize(pageStatement) }
+        
+        guard sqlite3_prepare_v2(db, pageCountSQL, -1, &pageStatement, nil) == SQLITE_OK else {
+            return false
+        }
+        
+        guard sqlite3_step(pageStatement) == SQLITE_ROW else {
+            return false
+        }
+        
+        let pageCount = sqlite3_column_int64(pageStatement, 0)
+        
+        // Optimize if more than 10% free space
+        return freelistCount > (pageCount / 10)
+    }
     
     // MARK: - Search Operations
     
-    func searchItems(query: String) throws -> [ClipboardItem] {
+    func searchItems(query: String, limit: Int = 1000) throws -> [ClipboardItem] {
         let searchPattern = "%\(query)%"
         let sql = """
         SELECT item_type, content_text, content_data, url, file_path, metadata
         FROM clipboard_items
-        WHERE content_text LIKE ? OR url LIKE ? OR file_path LIKE ?
+        WHERE content_text LIKE ? COLLATE NOCASE 
+           OR url LIKE ? COLLATE NOCASE 
+           OR file_path LIKE ? COLLATE NOCASE
+           OR pin_label LIKE ? COLLATE NOCASE
         ORDER BY is_pinned DESC, timestamp DESC
+        LIMIT ?
         """
         
         var statement: OpaquePointer?
@@ -644,6 +920,8 @@ final class ClipboardDatabase {
         sqlite3_bind_text(statement, 1, searchPattern, -1, SQLITE_TRANSIENT)
         sqlite3_bind_text(statement, 2, searchPattern, -1, SQLITE_TRANSIENT)
         sqlite3_bind_text(statement, 3, searchPattern, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(statement, 4, searchPattern, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_int(statement, 5, Int32(limit))
         
         var items: [ClipboardItem] = []
         
@@ -655,25 +933,171 @@ final class ClipboardDatabase {
         
         return items
     }
+    
+    func countSearchResults(query: String) throws -> Int {
+        let searchPattern = "%\(query)%"
+        let sql = """
+        SELECT COUNT(*) FROM clipboard_items
+        WHERE content_text LIKE ? COLLATE NOCASE 
+           OR url LIKE ? COLLATE NOCASE 
+           OR file_path LIKE ? COLLATE NOCASE
+           OR pin_label LIKE ? COLLATE NOCASE
+        """
+        
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        
+        if sqlite3_prepare_v2(db, sql, -1, &statement, nil) != SQLITE_OK {
+            throw DatabaseError.queryFailed
+        }
+        
+        sqlite3_bind_text(statement, 1, searchPattern, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(statement, 2, searchPattern, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(statement, 3, searchPattern, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(statement, 4, searchPattern, -1, SQLITE_TRANSIENT)
+        
+        if sqlite3_step(statement) == SQLITE_ROW {
+            return Int(sqlite3_column_int(statement, 0))
+        }
+        
+        return 0
+    }
+    
+    // MARK: - Collection Operations
+    
+    func fetchCollections() throws -> [(id: String, name: String)] {
+        let sql = "SELECT id, name FROM collections ORDER BY sort_order ASC"
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw DatabaseError.queryFailed
+        }
+        
+        var results: [(id: String, name: String)] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let idPointer = sqlite3_column_text(statement, 0),
+                  let namePointer = sqlite3_column_text(statement, 1) else { continue }
+            results.append((id: String(cString: idPointer), name: String(cString: namePointer)))
+        }
+        return results
+    }
+    
+    static let maxCollections = 3
+    
+    func createCollection(name: String) throws -> String {
+        let existing = try fetchCollections()
+        guard existing.count < Self.maxCollections else {
+            throw DatabaseError.updateFailed
+        }
+        
+        let id = UUID().uuidString.lowercased()
+        let sortOrder = existing.count
+        
+        let sql = "INSERT INTO collections (id, name, sort_order) VALUES (?, ?, ?)"
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw DatabaseError.prepareFailed
+        }
+        
+        sqlite3_bind_text(statement, 1, id, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(statement, 2, name, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_int(statement, 3, Int32(sortOrder))
+        
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw DatabaseError.insertFailed
+        }
+        
+        Logger.log("Created collection '\(name)' with id \(id)", category: Logger.clipboard)
+        return id
+    }
+    
+    func renameCollection(id: String, name: String) throws {
+        guard id != "pinned" else { return }
+        
+        let sql = "UPDATE collections SET name = ? WHERE id = ?"
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw DatabaseError.prepareFailed
+        }
+        
+        sqlite3_bind_text(statement, 1, name, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(statement, 2, id, -1, SQLITE_TRANSIENT)
+        
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw DatabaseError.updateFailed
+        }
+    }
+    
+    func deleteCollection(id: String) throws {
+        guard id != "pinned" else { return }
+        
+        // Unpin all items in this collection
+        let unpinSQL = "UPDATE clipboard_items SET is_pinned = 0, pin_order = NULL, pin_label = NULL, collection_id = NULL, timestamp = ? WHERE collection_id = ?"
+        var unpinStatement: OpaquePointer?
+        defer { sqlite3_finalize(unpinStatement) }
+        
+        guard sqlite3_prepare_v2(db, unpinSQL, -1, &unpinStatement, nil) == SQLITE_OK else {
+            throw DatabaseError.prepareFailed
+        }
+        
+        sqlite3_bind_double(unpinStatement, 1, Date.now.timeIntervalSince1970)
+        sqlite3_bind_text(unpinStatement, 2, id, -1, SQLITE_TRANSIENT)
+        sqlite3_step(unpinStatement)
+        
+        // Delete the collection
+        let deleteSQL = "DELETE FROM collections WHERE id = ?"
+        var deleteStatement: OpaquePointer?
+        defer { sqlite3_finalize(deleteStatement) }
+        
+        guard sqlite3_prepare_v2(db, deleteSQL, -1, &deleteStatement, nil) == SQLITE_OK else {
+            throw DatabaseError.prepareFailed
+        }
+        
+        sqlite3_bind_text(deleteStatement, 1, id, -1, SQLITE_TRANSIENT)
+        sqlite3_step(deleteStatement)
+        
+        Logger.log("Deleted collection \(id)", category: Logger.clipboard)
+    }
+    
+    func getCollectionId(for item: ClipboardItem) throws -> String? {
+        guard let itemId = try findExistingItem(item) else { return nil }
+        
+        let sql = "SELECT collection_id FROM clipboard_items WHERE id = ?"
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return nil }
+        sqlite3_bind_int64(statement, 1, itemId)
+        
+        if sqlite3_step(statement) == SQLITE_ROW, let pointer = sqlite3_column_text(statement, 0) {
+            return String(cString: pointer)
+        }
+        return nil
+    }
+    
+    func moveItemToCollection(_ item: ClipboardItem, collectionId: String) throws {
+        guard let itemId = try findExistingItem(item) else {
+            throw DatabaseError.itemNotFound
+        }
+        
+        let sql = "UPDATE clipboard_items SET collection_id = ?, is_pinned = 1 WHERE id = ?"
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw DatabaseError.prepareFailed
+        }
+        
+        sqlite3_bind_text(statement, 1, collectionId, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_int64(statement, 2, itemId)
+        
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw DatabaseError.updateFailed
+        }
+    }
 }
-
-// MARK: - Result Types
-
-enum ItemInsertResult {
-    case inserted(Int64)
-    case movedToTop(Int64)
-}
-
-// MARK: - Error Types
-
-enum DatabaseError: Error {
-    case cannotOpenDatabase
-    case cannotCreateTable
-    case prepareFailed
-    case insertFailed
-    case updateFailed
-    case deleteFailed
-    case queryFailed
-    case itemNotFound
-}
-

@@ -32,6 +32,7 @@
 
 /* Begin PBXFileReference section */
 		C25783882D305F610068B86D /* ClipboardTests3.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; name = ClipboardTests3.xctest; path = ClipShelf.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		C261A8812ED1D9E200D485F2 /* Configuration.storekit */ = {isa = PBXFileReference; lastKnownFileType = text; path = Configuration.storekit; sourceTree = "<group>"; };
 		C2804D362C9ACE6D003FADF9 /* ClipShelf.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ClipShelf.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C2804D472C9ACE6F003FADF9 /* ClipboardTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; name = ClipboardTests.xctest; path = ClipShelf.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		C2804D512C9ACE6F003FADF9 /* ClipboardUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; name = ClipboardUITests.xctest; path = ClipShelf.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -94,6 +95,7 @@
 		C2804D2D2C9ACE6D003FADF9 = {
 			isa = PBXGroup;
 			children = (
+				C261A8812ED1D9E200D485F2 /* Configuration.storekit */,
 				C2C1F9472C9AECF6007A2988 /* Clipboard */,
 				C2804D372C9ACE6D003FADF9 /* Products */,
 			);
@@ -491,7 +493,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 10;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = SBBDP94W3T;
 				ENABLE_APP_SANDBOX = YES;
@@ -507,7 +509,8 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MACOSX_DEPLOYMENT_TARGET = 13.5;
+				MARKETING_VERSION = 2.0.4;
 				PRODUCT_BUNDLE_IDENTIFIER = Jerome.Clipboard;
 				PRODUCT_NAME = ClipShelf;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -525,7 +528,7 @@
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 10;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = SBBDP94W3T;
 				ENABLE_APP_SANDBOX = YES;
@@ -541,7 +544,8 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MACOSX_DEPLOYMENT_TARGET = 13.5;
+				MARKETING_VERSION = 2.0.4;
 				PRODUCT_BUNDLE_IDENTIFIER = Jerome.Clipboard;
 				PRODUCT_NAME = ClipShelf;
 				SWIFT_EMIT_LOC_STRINGS = YES;

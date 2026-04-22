@@ -1,242 +1,59 @@
 import Cocoa
 
-// MARK: - Metadata Structures
-
-struct URLMetadata: Codable, Hashable {
-    var title: String?
-    var domain: String?
-    
-    init(title: String? = nil, domain: String? = nil) {
-        self.title = title
-        self.domain = domain
-    }
-}
-
-struct FileMetadata: Codable, Hashable {
-    var fileName: String
-    var fileSize: Int64?
-    var modificationDate: Date?
-    var fileType: String?
-    
-    init(fileName: String, fileSize: Int64? = nil, modificationDate: Date? = nil, fileType: String? = nil) {
-        self.fileName = fileName
-        self.fileSize = fileSize
-        self.modificationDate = modificationDate
-        self.fileType = fileType
-    }
-}
-
-struct CodeMetadata: Codable, Hashable {
-    var language: String?
-    
-    init(language: String? = nil) {
-        self.language = language
-    }
-}
-
-// MARK: - ClipboardItem Enum
-
-enum ClipboardItem: Codable, Hashable {
-    case text(String)
-    case image(Data)
-    case url(String, URLMetadata?)
-    case file(URL, FileMetadata)
-    case richText(Data) // NSAttributedString as Data
-    case code(String, CodeMetadata?)
-    
-    var isText: Bool {
-        switch self {
-        case .text(_): return true
-        case .url(_, _), .code(_, _): return true // URLs and code are text-based
-        default: return false
-        }
-    }
-    
-    // Generate stable ID for fast lookups
-    var id: String {
-        switch self {
-        case .text(let str):
-            return "text_\(str.prefix(100).hashValue)"
-        case .image(let data):
-            return "image_\(data.prefix(1000).hashValue)"
-        case .url(let url, _):
-            return "url_\(url.prefix(100).hashValue)"
-        case .file(let fileURL, _):
-            return "file_\(fileURL.path.hashValue)"
-        case .richText(let data):
-            return "richtext_\(data.prefix(1000).hashValue)"
-        case .code(let code, _):
-            return "code_\(code.prefix(100).hashValue)"
-        }
-    }
-    
-    // Get text representation for search
-    var searchableText: String {
-        switch self {
-        case .text(let str):
-            return str
-        case .url(let url, let metadata):
-            var result = url
-            if let title = metadata?.title {
-                result += " \(title)"
-            }
-            if let domain = metadata?.domain {
-                result += " \(domain)"
-            }
-            return result
-        case .file(let fileURL, let metadata):
-            var result = fileURL.path
-            result += " \(metadata.fileName)"
-            if let fileType = metadata.fileType {
-                result += " \(fileType)"
-            }
-            return result
-        case .richText(let data):
-            // Extract plain text from NSAttributedString
-            if let attributedString = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSAttributedString.self, from: data) {
-                return attributedString.string
-            }
-            return ""
-        case .code(let code, _):
-            return code
-        case .image(_):
-            return "" // Images aren't searchable by text
-        }
-    }
-    
-    // For UserDefaults storage
-    private enum CodingKeys: String, CodingKey {
-        case type, content, url, metadata, filePath, language
-    }
-    
-    private enum ItemType: String, Codable {
-        case text, image, url, file, richText, code
-    }
-    
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let type = try container.decode(ItemType.self, forKey: .type)
-        switch type {
-        case .text:
-            let text = try container.decode(String.self, forKey: .content)
-            self = .text(text)
-        case .image:
-            let data = try container.decode(Data.self, forKey: .content)
-            self = .image(data)
-        case .url:
-            let url = try container.decode(String.self, forKey: .url)
-            let metadata = try? container.decode(URLMetadata.self, forKey: .metadata)
-            self = .url(url, metadata)
-        case .file:
-            let filePath = try container.decode(String.self, forKey: .filePath)
-            let fileURL = URL(fileURLWithPath: filePath)
-            let metadata = try container.decode(FileMetadata.self, forKey: .metadata)
-            self = .file(fileURL, metadata)
-        case .richText:
-            let data = try container.decode(Data.self, forKey: .content)
-            self = .richText(data)
-        case .code:
-            let code = try container.decode(String.self, forKey: .content)
-            let metadata = try? container.decode(CodeMetadata.self, forKey: .metadata)
-            self = .code(code, metadata)
-        }
-    }
-    
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .text(let string):
-            try container.encode(ItemType.text, forKey: .type)
-            try container.encode(string, forKey: .content)
-        case .image(let data):
-            try container.encode(ItemType.image, forKey: .type)
-            try container.encode(data, forKey: .content)
-        case .url(let url, let metadata):
-            try container.encode(ItemType.url, forKey: .type)
-            try container.encode(url, forKey: .url)
-            if let metadata = metadata {
-                try container.encode(metadata, forKey: .metadata)
-            }
-        case .file(let fileURL, let metadata):
-            try container.encode(ItemType.file, forKey: .type)
-            try container.encode(fileURL.path, forKey: .filePath)
-            try container.encode(metadata, forKey: .metadata)
-        case .richText(let data):
-            try container.encode(ItemType.richText, forKey: .type)
-            try container.encode(data, forKey: .content)
-        case .code(let code, let metadata):
-            try container.encode(ItemType.code, forKey: .type)
-            try container.encode(code, forKey: .content)
-            if let metadata = metadata {
-                try container.encode(metadata, forKey: .metadata)
-            }
-        }
-    }
-}
-
-extension Notification.Name {
-    static let clipboardHistoryDidChange = Notification.Name("clipboardHistoryDidChange")
-    static let shouldShowShortcutTip = Notification.Name("shouldShowShortcutTip")
-}
-
-enum ClipboardChangeType {
-    case itemAdded(ClipboardItem, at: Int)
-    case itemRemoved(at: Int)
-    case itemMovedToTop(ClipboardItem, from: Int) // Duplicate copied - moved to top
-    case itemPinned(ClipboardItem)
-    case itemUnpinned(ClipboardItem)
-    case fullRebuild // For major changes like clearing all
-}
-
+@MainActor
 final class ClipboardManager {
     private var clipboardHistory: [ClipboardItem] = []
     private var pinnedItems: [ClipboardItem] = []
-    private var pinnedSet: Set<ClipboardItem> = [] // O(1) lookup cache
+    private var pinnedSet: Set<ClipboardItem> = []
+    private var pinLabels: [ClipboardItem: String] = [:]
     private var maxImageSize: CGFloat {
-        return CGFloat(UserDefaults.standard.maxImageSize)
+        CGFloat(UserDefaults.standard.maxImageSize)
     }
     private(set) var lastChangeCount: Int = NSPasteboard.general.changeCount
     private var clipboardTimer: Timer?
     private var shouldIgnoreNextChange = false
     private var itemToMoveToTop: ClipboardItem?
     
-    // SQLite database for storage
     private var database: ClipboardDatabase?
+    private let initialInMemoryLoadLimit = 250
+    private let defaultLoadMoreBatchSize = 250
+    
+    // Collections
+    private var collections: [PinnedCollection] = [.defaultCollection]
+    private(set) var activeCollectionId: String = "pinned"
     
     // Legacy UserDefaults keys for migration
     private let historyKey = UserDefaults.Keys.clipboardHistory
     private let pinnedKey = UserDefaults.Keys.pinnedClipboardItems
+    private static let commonFileExtensions: Set<String> = [
+        "txt", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+        "jpg", "jpeg", "png", "gif", "svg", "webp",
+        "mp4", "mov", "avi", "mkv",
+        "mp3", "wav", "m4a",
+        "zip", "rar", "tar", "gz",
+        "swift", "js", "ts", "py", "java", "cpp", "c", "h", "m", "mm",
+        "html", "css", "json", "xml", "yaml", "yml",
+        "md", "sh", "bash", "zsh", "ps1"
+    ]
     
     // Paste monitoring for shortcut tip
     private var pasteDetectionCount = 0
     private var lastPasteCheckTime: Date?
-    private let pasteThreshold = 5 // Show tip after 5 pastes
-    private let pasteTimeWindow: TimeInterval = 300 // Within 5 minutes
+    private let pasteThreshold = 5
+    private let pasteTimeWindow: TimeInterval = 300
+    
+    // Review prompt after real usage
+    private static let reviewCopyThreshold = 10
+    private static let reviewCopyCountKey = "ReviewCopyCount"
     
     init() {
         Logger.log("Initializing ClipboardManager", category: Logger.clipboard)
-        
-        // Initialize SQLite database
-        do {
-            database = try ClipboardDatabase()
-            Logger.log("SQLite database initialized", category: Logger.clipboard)
-            
-            // Migrate from UserDefaults if needed
-            migrateFromUserDefaults()
-            
-            // Load data from database
-            loadFromDatabase()
-        } catch {
-            Logger.logError(error, message: "Failed to initialize database, falling back to UserDefaults", category: Logger.clipboard)
-            // Fallback to UserDefaults if database fails
-            loadClipboardHistory()
-        }
-        
-        startMonitoringClipboard()
+        bootstrapStorageAsync()
     }
     
     deinit {
-        stopMonitoringClipboard()
+        clipboardTimer?.invalidate()
+        clipboardTimer = nil
     }
     
     private func loadClipboardHistory() {
@@ -253,27 +70,141 @@ final class ClipboardManager {
             Logger.log("Loaded \(savedPinned.count) pinned items", category: Logger.clipboard)
         }
     }
+
+    private nonisolated func loadClipboardHistoryFromDefaults() -> (history: [ClipboardItem], pinned: [ClipboardItem]) {
+        Logger.log("Loading clipboard history from UserDefaults (legacy)", category: Logger.clipboard)
+
+        var history: [ClipboardItem] = []
+        var pinned: [ClipboardItem] = []
+
+        if let savedData = UserDefaults.standard.data(forKey: UserDefaults.Keys.clipboardHistory),
+           let savedHistory = try? JSONDecoder().decode([ClipboardItem].self, from: savedData) {
+            history = savedHistory
+            Logger.log("Loaded \(savedHistory.count) items from history", category: Logger.clipboard)
+        }
+
+        if let pinnedData = UserDefaults.standard.data(forKey: UserDefaults.Keys.pinnedClipboardItems),
+           let savedPinned = try? JSONDecoder().decode([ClipboardItem].self, from: pinnedData) {
+            pinned = savedPinned
+            Logger.log("Loaded \(savedPinned.count) pinned items", category: Logger.clipboard)
+        }
+
+        return (history, pinned)
+    }
+
+    private func bootstrapStorageAsync() {
+        let endTimer = Logger.startTiming("Clipboard bootstrap", category: Logger.clipboard)
+
+        Task {
+            do {
+                let openedDatabase = try await Task.detached(priority: .userInitiated, operation: {
+                    let db = try ClipboardDatabase()
+                    Logger.log("SQLite database initialized", category: Logger.clipboard)
+                    return db
+                }).value
+
+                await self.migrateFromUserDefaultsAsync(using: openedDatabase)
+                await self.reloadFromDatabase(openedDatabase)
+                self.database = openedDatabase
+                self.startMonitoringClipboard()
+                NotificationCenter.default.post(
+                    name: .clipboardHistoryDidChange,
+                    object: nil,
+                    userInfo: ["changeType": ClipboardChangeType.fullRebuild]
+                )
+                endTimer()
+            } catch {
+                Logger.logError(error, message: "Failed to initialize database, falling back to UserDefaults", category: Logger.clipboard)
+                let fallbackData = loadClipboardHistoryFromDefaults()
+                self.clipboardHistory = fallbackData.history
+                self.pinnedItems = fallbackData.pinned
+                self.pinnedSet = Set(fallbackData.pinned)
+                self.startMonitoringClipboard()
+                NotificationCenter.default.post(
+                    name: .clipboardHistoryDidChange,
+                    object: nil,
+                    userInfo: ["changeType": ClipboardChangeType.fullRebuild]
+                )
+                endTimer()
+            }
+        }
+    }
     
     private func loadFromDatabase() {
         guard let database = database else { return }
         
         do {
-            // Load pinned items
-            pinnedItems = try database.fetchPinnedItems()
+            // Load pinned items with labels (always load all - typically small number)
+            let pinnedWithLabels = try database.fetchPinnedItemsWithLabels()
+            pinnedItems = pinnedWithLabels.map(\.0)
             pinnedSet = Set(pinnedItems)
+            pinLabels = [:]
+            for (item, label) in pinnedWithLabels {
+                if let label { pinLabels[item] = label }
+            }
             Logger.log("Loaded \(pinnedItems.count) pinned items from database", category: Logger.clipboard)
             
-            // Load all unpinned items for in-memory cache
-            clipboardHistory = try database.fetchUnpinnedItems(limit: 1000, offset: 0)
-            Logger.log("Loaded \(clipboardHistory.count) items from database", category: Logger.clipboard)
+            // Load minimal initial batch for instant startup
+            // Since we can search directly in database, we only need a small cache
+            clipboardHistory = try database.fetchUnpinnedItems(limit: initialInMemoryLoadLimit)
+            
+            // Get total count for UI display
+            let totalCount = try database.countUnpinnedItems()
+            Logger.log("Loaded \(clipboardHistory.count) of \(totalCount) unpinned items (instant startup with database search)", category: Logger.clipboard)
+            
+            if totalCount > initialInMemoryLoadLimit {
+                Logger.log("Note: \(totalCount - initialInMemoryLoadLimit) older items in database, available via search and scrolling", category: Logger.clipboard)
+            }
         } catch {
             Logger.logError(error, message: "Failed to load from database", category: Logger.clipboard)
         }
     }
+
+    private func reloadFromDatabase(_ database: ClipboardDatabase) async {
+        let endTimer = Logger.startTiming("Reload clipboard cache from DB", category: Logger.clipboard)
+        let limit = initialInMemoryLoadLimit
+        let collectionId = activeCollectionId
+
+        do {
+            let (pinnedWithLabels, clipboardItems, dbCollections) = try await Task.detached(priority: .userInitiated, operation: {
+                let pinned = try database.fetchPinnedItemsWithLabels(collectionId: collectionId)
+                let items = try database.fetchUnpinnedItems(limit: limit)
+                let cols = try database.fetchCollections()
+                return (pinned, items, cols)
+            }).value
+
+            self.pinnedItems = pinnedWithLabels.map(\.0)
+            self.pinnedSet = Set(self.pinnedItems)
+            self.pinLabels = [:]
+            for (item, label) in pinnedWithLabels {
+                if let label { self.pinLabels[item] = label }
+            }
+            self.clipboardHistory = clipboardItems
+            self.collections = dbCollections.map { PinnedCollection(id: $0.id, name: $0.name) }
+            if self.collections.isEmpty {
+                self.collections = [.defaultCollection]
+            }
+            endTimer()
+        } catch {
+            Logger.logError(error, message: "Failed to reload from database", category: Logger.clipboard)
+            endTimer()
+        }
+    }
+
+    private func hasKnownFileExtension(_ text: String) -> Bool {
+        let lowercasedText = text.lowercased()
+        return Self.commonFileExtensions.contains { ext in
+            lowercasedText.hasSuffix(".\(ext)")
+        }
+    }
     
-    private func migrateFromUserDefaults() {
-        guard let database = database else { return }
-        
+    private func migrateFromUserDefaultsAsync(using database: ClipboardDatabase) async {
+        await Task.detached(priority: .userInitiated, operation: {
+            self.migrateFromUserDefaultsSync(using: database)
+        }).value
+    }
+
+    private nonisolated func migrateFromUserDefaultsSync(using database: ClipboardDatabase) {
         // Check if we've already migrated
         let migrationKey = "HasMigratedToSQLite"
         if UserDefaults.standard.bool(forKey: migrationKey) {
@@ -349,11 +280,13 @@ final class ClipboardManager {
             stopMonitoringClipboard()
         }
         
-        // Create timer on main run loop for UI updates
-        clipboardTimer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.checkClipboard()
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.checkClipboard()
+            }
         }
-        RunLoop.main.add(clipboardTimer!, forMode: .common)
+        clipboardTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     func stopMonitoringClipboard() {
@@ -384,36 +317,39 @@ final class ClipboardManager {
             // Move the specified item to the top
             if let item = itemToMoveToTop {
                 itemToMoveToTop = nil
-                do {
-                    if let database = database {
-                        // Use database to move item to top
-                        _ = try database.insertOrMoveToTop(item)
-                        loadFromDatabase()
-                        
-                        NotificationCenter.default.post(
-                            name: .clipboardHistoryDidChange,
-                            object: nil,
-                            userInfo: ["changeType": ClipboardChangeType.itemMovedToTop(item, from: 0)]
-                        )
-                    } else {
-                        // Legacy: move item to top in memory
-                        if pinnedSet.contains(item) {
-                            // Item is pinned, don't move it
-                            return
+                if let database {
+                    Task {
+                        do {
+                            try await Task.detached(priority: .userInitiated, operation: {
+                                _ = try database.insertOrMoveToTop(item)
+                            }).value
+                            await self.reloadFromDatabase(database)
+                            NotificationCenter.default.post(
+                                name: .clipboardHistoryDidChange,
+                                object: nil,
+                                userInfo: ["changeType": ClipboardChangeType.itemMovedToTop(item, from: 0)]
+                            )
+                        } catch {
+                            Logger.logError(error, message: "Failed to move item to top", category: Logger.clipboard)
                         }
-                        
-                        // Remove from current position
-                        clipboardHistory.removeAll(where: { $0 == item })
-                        // Insert at top
-                        clipboardHistory.insert(item, at: 0)
-                        
-                        NotificationCenter.default.post(
-                            name: .clipboardHistoryUpdated,
-                            object: nil
-                        )
                     }
-                } catch {
-                    Logger.logError(error, message: "Failed to move item to top", category: Logger.clipboard)
+                } else {
+                    // Legacy: move item to top in memory
+                    if pinnedSet.contains(item) {
+                        // Item is pinned, don't move it
+                        return
+                    }
+
+                    // Remove from current position
+                    clipboardHistory.removeAll(where: { $0 == item })
+                    // Insert at top
+                    clipboardHistory.insert(item, at: 0)
+
+                    NotificationCenter.default.post(
+                        name: .clipboardHistoryDidChange,
+                        object: nil,
+                        userInfo: ["changeType": ClipboardChangeType.itemMovedToTop(item, from: 0)]
+                    )
                 }
             }
             return
@@ -434,6 +370,7 @@ final class ClipboardManager {
                 try addToHistory(item)
                 let itemType = typeDescription(for: item)
                 Logger.log("Added \(itemType) to clipboard history", category: Logger.clipboard)
+                incrementCopyCountForReview()
             }
         } catch {
             Logger.logError(error, message: "Failed to add item to clipboard history", category: Logger.clipboard)
@@ -457,9 +394,8 @@ final class ClipboardManager {
             return
         }
         
-        let now = Date()
+        let now = Date.now
         
-        // Reset count if too much time has passed
         if let lastCheck = lastPasteCheckTime, now.timeIntervalSince(lastCheck) > pasteTimeWindow {
             pasteDetectionCount = 0
         }
@@ -472,9 +408,7 @@ final class ClipboardManager {
         // Show tip if threshold reached
         if pasteDetectionCount >= pasteThreshold {
             Logger.log("Paste threshold reached, showing shortcut tip", category: Logger.clipboard)
-            DispatchQueue.main.async {
-                NotificationCenter.default.post(name: .shouldShowShortcutTip, object: nil)
-            }
+            NotificationCenter.default.post(name: .shouldShowShortcutTip, object: nil)
             // Reset count so we don't spam the user
             pasteDetectionCount = 0
         }
@@ -499,19 +433,19 @@ final class ClipboardManager {
         if let fileURLs = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
            let fileURL = fileURLs.first,
            fileURL.isFileURL {
-            let fileMetadata = createFileMetadata(for: fileURL)
+            let fileMetadata = createFileMetadata(for: fileURL, includeAttributes: false)
             return .file(fileURL, fileMetadata)
         }
         
         // 2. Check for URL objects (browsers often copy URLs as URL objects, not just text)
         if let urlObjects = pasteboard.readObjects(forClasses: [NSURL.self], options: [:]) as? [URL],
-           let url = urlObjects.first {
+           let url = urlObjects.first,
+           let scheme = url.scheme?.lowercased(),
+           Self.knownURLSchemes.contains(scheme) || url.isFileURL {
             if url.isFileURL {
-                // This is a file URL - treat as file
-                let fileMetadata = createFileMetadata(for: url)
+                let fileMetadata = createFileMetadata(for: url, includeAttributes: false)
                 return .file(url, fileMetadata)
             } else {
-                // This is a web URL
                 let metadata = createURLMetadata(for: url)
                 return .url(url.absoluteString, metadata)
             }
@@ -519,13 +453,13 @@ final class ClipboardManager {
         
         // 3. Check for public.url pasteboard type (another way browsers provide URLs)
         if let urlString = pasteboard.string(forType: .init("public.url")),
-           let url = URL(string: urlString) {
+           let url = URL(string: urlString),
+           let scheme = url.scheme?.lowercased(),
+           Self.knownURLSchemes.contains(scheme) || url.isFileURL {
             if url.isFileURL {
-                // This is a file URL - treat as file
-                let fileMetadata = createFileMetadata(for: url)
+                let fileMetadata = createFileMetadata(for: url, includeAttributes: false)
                 return .file(url, fileMetadata)
             } else {
-                // This is a web URL
                 let metadata = createURLMetadata(for: url)
                 return .url(url.absoluteString, metadata)
             }
@@ -543,24 +477,14 @@ final class ClipboardManager {
         
         // 6. Check if text looks like a filename (has file extension)
         // This must come before URL detection to prevent filenames from being detected as URLs
-        let commonExtensions = ["txt", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", 
-                               "jpg", "jpeg", "png", "gif", "svg", "webp",
-                               "mp4", "mov", "avi", "mkv",
-                               "mp3", "wav", "m4a",
-                               "zip", "rar", "tar", "gz",
-                               "swift", "js", "ts", "py", "java", "cpp", "c", "h", "m", "mm",
-                               "html", "css", "json", "xml", "yaml", "yml",
-                               "md", "sh", "bash", "zsh", "ps1"]
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasFileExtension = commonExtensions.contains { ext in
-            trimmedText.lowercased().hasSuffix(".\(ext)")
-        }
+        let hasFileExtension = hasKnownFileExtension(trimmedText)
         
         // If it looks like a filename, check if file exists or treat as plain text (not URL)
         if hasFileExtension {
             // Try to detect as file path first
             if let fileURL = detectFilePath(in: text) {
-                let fileMetadata = createFileMetadata(for: fileURL)
+                let fileMetadata = createFileMetadata(for: fileURL, includeAttributes: false)
                 return .file(fileURL, fileMetadata)
             }
             // If file doesn't exist but has extension, treat as plain text (not URL)
@@ -571,7 +495,7 @@ final class ClipboardManager {
         // 7. Check for file paths in text (file paths copied as plain text)
         // This handles cases where users copy file paths from terminal, text editors, etc.
         if let fileURL = detectFilePath(in: text) {
-            let fileMetadata = createFileMetadata(for: fileURL)
+            let fileMetadata = createFileMetadata(for: fileURL, includeAttributes: false)
             return .file(fileURL, fileMetadata)
         }
         
@@ -597,19 +521,8 @@ final class ClipboardManager {
         
         // First, check if it looks like a filename (has common file extension)
         // This catches filenames like "meeting-notes-2024-11-02.txt" even without path
-        let commonExtensions = ["txt", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", 
-                               "jpg", "jpeg", "png", "gif", "svg", "webp",
-                               "mp4", "mov", "avi", "mkv",
-                               "mp3", "wav", "m4a",
-                               "zip", "rar", "tar", "gz",
-                               "swift", "js", "ts", "py", "java", "cpp", "c", "h", "m", "mm",
-                               "html", "css", "json", "xml", "yaml", "yml",
-                               "md", "sh", "bash", "zsh", "ps1"]
-        
         // Check if text ends with a file extension
-        let hasFileExtension = commonExtensions.contains { ext in
-            trimmed.lowercased().hasSuffix(".\(ext)")
-        }
+        let hasFileExtension = hasKnownFileExtension(trimmed)
         
         // Check if the text looks like a file path
         // File paths typically start with / or ~ and contain path components
@@ -664,12 +577,10 @@ final class ClipboardManager {
                 fileURL = URL(fileURLWithPath: trimmed)
             }
             
-            // Verify the file actually exists and is not a directory
-            if let url = fileURL,
-               FileManager.default.fileExists(atPath: url.path) {
+            // Verify the file exists and is not a directory with one check.
+            if let url = fileURL {
                 var isDirectory: ObjCBool = false
-                if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
-                   !isDirectory.boolValue {
+                if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue {
                     return url
                 }
             } else if hasFileExtension {
@@ -684,24 +595,25 @@ final class ClipboardManager {
         return nil
     }
     
+    private static let knownURLSchemes: Set<String> = [
+        "http", "https", "ftp", "ftps", "mailto", "tel", "ssh", "sftp"
+    ]
+    
     private func detectURL(in text: String) -> URL? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         
-        // If the entire string is just a URL (common case), try to create URL directly
-        if let url = URL(string: trimmed), url.scheme != nil {
+        // Only accept URLs with known schemes — URL(string:) is too permissive
+        // (e.g. "ERROR:%20..." parses as scheme "ERROR")
+        if let url = URL(string: trimmed),
+           let scheme = url.scheme?.lowercased(),
+           Self.knownURLSchemes.contains(scheme) {
             return url
         }
         
-        // Check common URL patterns
-        let urlPatterns = [
-            "https?://",           // http:// or https://
-            "ftp://",              // ftp://
-            "file://",             // file://
-            "mailto:",             // mailto:
-            "tel:",                // tel:
-        ]
+        let prefixPatterns = ["http://", "https://", "ftp://", "ftps://",
+                              "mailto:", "tel:", "ssh://", "sftp://"]
         
-        for pattern in urlPatterns {
+        for pattern in prefixPatterns {
             if trimmed.lowercased().hasPrefix(pattern) {
                 // Try to create URL - handle trailing characters
                 if let url = URL(string: trimmed) {
@@ -720,17 +632,7 @@ final class ClipboardManager {
         // Check for domain-like patterns (www.example.com, github.com, etc.)
         // More permissive pattern
         // BUT: Exclude things that look like filenames (end with common file extensions)
-        let commonExtensions = ["txt", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", 
-                               "jpg", "jpeg", "png", "gif", "svg", "webp",
-                               "mp4", "mov", "avi", "mkv",
-                               "mp3", "wav", "m4a",
-                               "zip", "rar", "tar", "gz",
-                               "swift", "js", "ts", "py", "java", "cpp", "c", "h", "m", "mm",
-                               "html", "css", "json", "xml", "yaml", "yml",
-                               "md", "sh", "bash", "zsh", "ps1"]
-        let looksLikeFilename = commonExtensions.contains { ext in
-            trimmed.lowercased().hasSuffix(".\(ext)")
-        }
+        let looksLikeFilename = hasKnownFileExtension(trimmed)
         
         // Don't detect URLs if it looks like a filename
         guard !looksLikeFilename else {
@@ -768,18 +670,20 @@ final class ClipboardManager {
         return URLMetadata(domain: domain)
     }
     
-    private func createFileMetadata(for fileURL: URL) -> FileMetadata {
+    private func createFileMetadata(for fileURL: URL, includeAttributes: Bool = false) -> FileMetadata {
         let fileName = fileURL.lastPathComponent
         var fileSize: Int64?
         var modificationDate: Date?
         var fileType: String?
         
-        if let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path) {
-            if let size = attributes[.size] as? Int64 {
-                fileSize = size
-            }
-            if let modDate = attributes[.modificationDate] as? Date {
-                modificationDate = modDate
+        if includeAttributes {
+            if let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path) {
+                if let size = attributes[.size] as? Int64 {
+                    fileSize = size
+                }
+                if let modDate = attributes[.modificationDate] as? Date {
+                    modificationDate = modDate
+                }
             }
         }
         
@@ -798,48 +702,41 @@ final class ClipboardManager {
     }
     
     private func isLikelyCode(_ text: String) -> Bool {
-        // Be more conservative - only detect code if we're very confident
-        // This prevents false positives like detecting Swift deinit blocks as JavaScript
-        
-        // Check for clear code patterns that are unlikely to appear in normal text
         let clearCodePatterns = [
-            text.contains("func ") && text.contains("("),  // Swift function signature
-            text.contains("function ") && text.contains("{"),  // JavaScript function
-            text.contains("class ") && (text.contains("{") || text.contains(":")),  // Class definition
-            text.contains("def ") && text.contains(":"),  // Python function
-            text.contains("import ") && text.contains("from "),  // Python import
-            text.contains("<?php"),  // PHP
-            text.contains("SELECT ") && text.contains("FROM "),  // SQL
+            text.contains("func ") && text.contains("("),
+            text.contains("function ") && text.contains("{"),
+            text.contains("class ") && (text.contains("{") || text.contains(":")),
+            text.contains("def ") && text.contains(":"),
+            text.contains("import ") && text.contains("from "),
+            text.contains("<?php"),
+            text.contains("SELECT ") && text.contains("FROM "),
         ]
         
-        // Must have at least one clear code pattern
-        guard clearCodePatterns.contains(true) else {
+        let codePatternCount = clearCodePatterns.count(where: { $0 })
+        guard codePatternCount > 0 else {
             return false
         }
         
-        // Additional checks to be sure:
-        // 1. Should have multiple lines (code snippets are usually multi-line)
-        let lineCount = text.components(separatedBy: .newlines).count
+        let lineCount = text.count(where: { $0.isNewline }) + 1
         if lineCount < 3 {
-            // For very short snippets, require more indicators
             let hasKeywords = text.contains("func ") || text.contains("function ") || text.contains("class ") || text.contains("def ") || (text.contains("if") && (text.contains("return") || text.contains("break") || text.contains("continue") || text.contains("throw") || text.contains("=")))
             let hasStructure = (text.contains("{") && text.contains("}")) || (text.contains("(") && text.contains(")"))
             return hasKeywords && hasStructure && lineCount >= 2
         }
         
-        // 2. Should have balanced brackets/parentheses (suggests code structure)
-        let hasBalancedBrackets = text.filter { $0 == "{" }.count == text.filter { $0 == "}" }.count && text.contains("{")
-        let hasBalancedParens = text.filter { $0 == "(" }.count == text.filter { $0 == ")" }.count && text.contains("(")
+        let openBraceCount = text.count(where: { $0 == "{" })
+        let closeBraceCount = text.count(where: { $0 == "}" })
+        let openParenCount = text.count(where: { $0 == "(" })
+        let closeParenCount = text.count(where: { $0 == ")" })
         
-        // 3. Should have indentation (suggests code formatting)
+        let hasBalancedBrackets = openBraceCount == closeBraceCount && openBraceCount > 0
+        let hasBalancedParens = openParenCount == closeParenCount && openParenCount > 0
         let hasIndentation = text.contains("\n    ") || text.contains("\n\t")
         
-        // Require multiple indicators for reliability
         let indicators = [hasBalancedBrackets, hasBalancedParens, hasIndentation]
-        let indicatorCount = indicators.filter { $0 }.count
+        let indicatorCount = indicators.count(where: { $0 })
         
-        // Need at least 2 out of 3 structural indicators, or 1 indicator with clear keyword pattern
-        return indicatorCount >= 2 || (indicatorCount >= 1 && clearCodePatterns.filter { $0 }.count >= 1)
+        return indicatorCount >= 2 || (indicatorCount >= 1 && codePatternCount >= 1)
     }
     
     
@@ -854,180 +751,106 @@ final class ClipboardManager {
     }
     
     private func addToHistory(_ item: ClipboardItem) throws {
-        // If using SQLite, use database
-        if let database = database {
-            // For images, compress on background thread
+        if let database {
             if case .image(let rawImageData) = item {
-                if let image = NSImage(data: rawImageData) {
-                    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                        guard let self = self else { return }
-                        guard let compressedData = self.compressImage(image) else {
-                            Logger.log("Image too large or invalid, skipping", level: .warning, category: Logger.clipboard)
-                            return
-                        }
-                        
-                        let processedItem = ClipboardItem.image(compressedData)
-                        
-                        do {
-                            let result = try database.insertOrMoveToTop(processedItem)
-                            
-                            // Update in-memory cache on main thread
-                            DispatchQueue.main.async {
-                                // Reload from database to stay in sync
-                                self.loadFromDatabase()
-                                
-                                let changeType: ClipboardChangeType = {
-                                    switch result {
-                                    case .inserted:
-                                        return .itemAdded(processedItem, at: 0)
-                                    case .movedToTop:
-                                        return .itemMovedToTop(processedItem, from: -1)
-                                    }
-                                }()
-                                
-                                NotificationCenter.default.post(
-                                    name: .clipboardHistoryDidChange,
-                                    object: nil,
-                                    userInfo: ["changeType": changeType]
-                                )
-                            }
-                        } catch {
-                            Logger.logError(error, message: "Failed to save image to database", category: Logger.clipboard)
-                        }
-                    }
-                } else {
+                guard let image = NSImage(data: rawImageData) else {
                     Logger.log("Failed to create NSImage from clipboard data", level: .warning, category: Logger.clipboard)
+                    return
+                }
+                Task {
+                    let size = self.maxImageSize
+                    guard let compressedData = await Task.detached(priority: .userInitiated, operation: { [self] in
+                        self.compressImage(image, maxSize: size)
+                    }).value else {
+                        Logger.log("Image too large or invalid, skipping", level: .warning, category: Logger.clipboard)
+                        return
+                    }
+                    let processedItem = ClipboardItem.image(compressedData)
+                    do {
+                        let result = try await Task.detached(priority: .userInitiated, operation: {
+                            try database.insertOrMoveToTop(processedItem)
+                        }).value
+                        await self.reloadFromDatabase(database)
+                        self.postChangeNotification(result: result, item: processedItem)
+                    } catch {
+                        Logger.logError(error, message: "Failed to save image to database", category: Logger.clipboard)
+                    }
                 }
                 return
             }
             
-            // For text items, save immediately
-            do {
-                let result = try database.insertOrMoveToTop(item)
-                
-                // Reload from database to stay in sync
-                loadFromDatabase()
-                
-                let changeType: ClipboardChangeType = {
-                    switch result {
-                    case .inserted:
-                        return .itemAdded(item, at: 0)
-                    case .movedToTop:
-                        return .itemMovedToTop(item, from: -1)
-                    }
-                }()
-                
-                NotificationCenter.default.post(
-                    name: .clipboardHistoryDidChange,
-                    object: nil,
-                    userInfo: ["changeType": changeType]
-                )
-            } catch {
-                Logger.logError(error, message: "Failed to save item to database", category: Logger.clipboard)
+            Task {
+                do {
+                    let result = try await Task.detached(priority: .userInitiated, operation: {
+                        try database.insertOrMoveToTop(item)
+                    }).value
+                    await self.reloadFromDatabase(database)
+                    self.postChangeNotification(result: result, item: item)
+                } catch {
+                    Logger.logError(error, message: "Failed to save item to database", category: Logger.clipboard)
+                }
             }
             return
         }
         
-        // LEGACY: Fallback to UserDefaults if database not available
-        // For images, check for duplicates BEFORE compression
-        // (compression creates slightly different data each time)
+        // LEGACY: UserDefaults fallback
         if case .image(let rawImageData) = item {
-            // Check if this exact image already exists
             if let existingIndex = clipboardHistory.firstIndex(where: { existingItem in
                 if case .image(let existingData) = existingItem {
-                    // Compare raw image data by creating images and comparing pixel data
                     return areImagesEqual(rawImageData, existingData)
                 }
                 return false
             }) {
-                // Duplicate image found! Move existing to top (reuse compressed data)
-                if existingIndex == 0 {
-                    // Already at top, nothing to do
-                    return
-                }
-                
+                if existingIndex == 0 { return }
                 let existingItem = clipboardHistory[existingIndex]
                 clipboardHistory.remove(at: existingIndex)
                 clipboardHistory.insert(existingItem, at: 0)
-                
                 saveHistory()
-                
                 Logger.log("Moving duplicate image from position \(existingIndex) to top", category: Logger.clipboard)
-                NotificationCenter.default.post(
-                    name: .clipboardHistoryDidChange,
-                    object: nil,
-                    userInfo: ["changeType": ClipboardChangeType.itemMovedToTop(existingItem, from: existingIndex)]
-                )
+                NotificationCenter.default.post(name: .clipboardHistoryDidChange, object: nil, userInfo: ["changeType": ClipboardChangeType.itemMovedToTop(existingItem, from: existingIndex)])
                 return
             }
             
-            // New image - compress it on background thread to avoid blocking UI
-            if let image = NSImage(data: rawImageData) {
-                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                    guard let self = self else { return }
-                    guard let compressedData = self.compressImage(image) else {
-                        Logger.log("Image too large or invalid, skipping", level: .warning, category: Logger.clipboard)
-                        return
-                    }
-                    
-                    let processedItem = ClipboardItem.image(compressedData)
-                    
-                    // Update on main thread
-                    DispatchQueue.main.async {
-                        self.clipboardHistory.insert(processedItem, at: 0)
-                        self.saveHistory()
-                        
-                        NotificationCenter.default.post(
-                            name: .clipboardHistoryDidChange,
-                            object: nil,
-                            userInfo: ["changeType": ClipboardChangeType.itemAdded(processedItem, at: 0)]
-                        )
-                    }
-                }
-            } else {
+            guard let image = NSImage(data: rawImageData) else {
                 Logger.log("Failed to create NSImage from clipboard data", level: .warning, category: Logger.clipboard)
+                return
+            }
+            Task {
+                let size = self.maxImageSize
+                guard let compressedData = await Task.detached(priority: .userInitiated, operation: { [self] in
+                    self.compressImage(image, maxSize: size)
+                }).value else {
+                    Logger.log("Image too large or invalid, skipping", level: .warning, category: Logger.clipboard)
+                    return
+                }
+                let processedItem = ClipboardItem.image(compressedData)
+                self.clipboardHistory.insert(processedItem, at: 0)
+                self.saveHistory()
+                NotificationCenter.default.post(name: .clipboardHistoryDidChange, object: nil, userInfo: ["changeType": ClipboardChangeType.itemAdded(processedItem, at: 0)])
             }
             return
         }
         
-        // For text, use standard Hashable equality
         if let existingIndex = clipboardHistory.firstIndex(of: item) {
-            // Duplicate found! Move to top behavior
-            if existingIndex == 0 {
-                // Already at top, nothing to do
-                return
-            }
-            
-            // Remove from old position
+            if existingIndex == 0 { return }
             clipboardHistory.remove(at: existingIndex)
-            
-            // Insert at top
             clipboardHistory.insert(item, at: 0)
-            
-            // Save after change
             saveHistory()
-            
-            // Notify with move-to-top change type
             Logger.log("Moving duplicate item from position \(existingIndex) to top", category: Logger.clipboard)
-            NotificationCenter.default.post(
-                name: .clipboardHistoryDidChange,
-                object: nil,
-                userInfo: ["changeType": ClipboardChangeType.itemMovedToTop(item, from: existingIndex)]
-            )
+            NotificationCenter.default.post(name: .clipboardHistoryDidChange, object: nil, userInfo: ["changeType": ClipboardChangeType.itemMovedToTop(item, from: existingIndex)])
         } else {
-            // New text item - add to top
             clipboardHistory.insert(item, at: 0)
-            
-            // Save after change
             saveHistory()
-            
-            // Post notification for UI update with change info
-            NotificationCenter.default.post(
-                name: .clipboardHistoryDidChange,
-                object: nil,
-                userInfo: ["changeType": ClipboardChangeType.itemAdded(item, at: 0)]
-            )
+            NotificationCenter.default.post(name: .clipboardHistoryDidChange, object: nil, userInfo: ["changeType": ClipboardChangeType.itemAdded(item, at: 0)])
         }
+    }
+    
+    private func postChangeNotification(result: ItemInsertResult, item: ClipboardItem) {
+        let changeType: ClipboardChangeType = switch result {
+        case .inserted: .itemAdded(item, at: 0)
+        case .movedToTop: .itemMovedToTop(item, from: -1)
+        }
+        NotificationCenter.default.post(name: .clipboardHistoryDidChange, object: nil, userInfo: ["changeType": changeType])
     }
     
     private func areImagesEqual(_ data1: Data, _ data2: Data) -> Bool {
@@ -1083,13 +906,12 @@ final class ClipboardManager {
                rep1.pixelsHigh == rep2.pixelsHigh
     }
     
-    private func compressImage(_ image: NSImage) -> Data? {
-        // Validate that the image has underlying CGImage data
+    private nonisolated func compressImage(_ image: NSImage, maxSize: CGFloat) -> Data? {
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             return nil
         }
         
-        let ratio = min(maxImageSize / image.size.width, maxImageSize / image.size.height, 1.0)
+        let ratio = min(maxSize / image.size.width, maxSize / image.size.height, 1.0)
         let newSize = NSSize(width: image.size.width * ratio, height: image.size.height * ratio)
         
         // Modern approach using CGContext (non-deprecated, faster)
@@ -1182,6 +1004,116 @@ final class ClipboardManager {
         return pinnedItems
     }
     
+    // MARK: - Collection Management
+    
+    func getCollections() -> [PinnedCollection] {
+        collections
+    }
+    
+    func getActiveCollection() -> PinnedCollection {
+        collections.first(where: { $0.id == activeCollectionId }) ?? .defaultCollection
+    }
+    
+    func setActiveCollection(id: String) {
+        activeCollectionId = id
+        guard let database else { return }
+        Task {
+            await reloadFromDatabase(database)
+            NotificationCenter.default.post(name: .clipboardHistoryDidChange, object: nil, userInfo: ["changeType": ClipboardChangeType.fullRebuild])
+        }
+    }
+    
+    func createCollection(name: String) {
+        guard let database else { return }
+        Task {
+            do {
+                _ = try await Task.detached(priority: .userInitiated, operation: {
+                    try database.createCollection(name: name)
+                }).value
+                await self.reloadFromDatabase(database)
+                NotificationCenter.default.post(name: .clipboardHistoryDidChange, object: nil, userInfo: ["changeType": ClipboardChangeType.fullRebuild])
+            } catch {
+                Logger.logError(error, message: "Failed to create collection", category: Logger.clipboard)
+            }
+        }
+    }
+    
+    func deleteCollection(id: String) {
+        guard let database, id != "pinned" else { return }
+        if activeCollectionId == id {
+            activeCollectionId = "pinned"
+        }
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated, operation: {
+                    try database.deleteCollection(id: id)
+                }).value
+                await self.reloadFromDatabase(database)
+                NotificationCenter.default.post(name: .clipboardHistoryDidChange, object: nil, userInfo: ["changeType": ClipboardChangeType.fullRebuild])
+            } catch {
+                Logger.logError(error, message: "Failed to delete collection", category: Logger.clipboard)
+            }
+        }
+    }
+    
+    func renameCollection(id: String, name: String) {
+        guard let database, id != "pinned" else { return }
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated, operation: {
+                    try database.renameCollection(id: id, name: name)
+                }).value
+                await self.reloadFromDatabase(database)
+                NotificationCenter.default.post(name: .clipboardHistoryDidChange, object: nil, userInfo: ["changeType": ClipboardChangeType.fullRebuild])
+            } catch {
+                Logger.logError(error, message: "Failed to rename collection", category: Logger.clipboard)
+            }
+        }
+    }
+    
+    func moveItemToCollection(_ item: ClipboardItem, collectionId: String) {
+        guard let database else { return }
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated, operation: {
+                    try database.moveItemToCollection(item, collectionId: collectionId)
+                }).value
+                await self.reloadFromDatabase(database)
+                NotificationCenter.default.post(name: .clipboardHistoryDidChange, object: nil, userInfo: ["changeType": ClipboardChangeType.fullRebuild])
+            } catch {
+                Logger.logError(error, message: "Failed to move item to collection", category: Logger.clipboard)
+            }
+        }
+    }
+    
+    func getPinnedItemsWithLabels() -> [(ClipboardItem, String?)] {
+        return pinnedItems.map { ($0, pinLabels[$0]) }
+    }
+    
+    func getPinLabel(for item: ClipboardItem) -> String? {
+        return pinLabels[item]
+    }
+    
+    func setPinLabel(for item: ClipboardItem, label: String?) {
+        guard let database else { return }
+        
+        let cleanLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        
+        if let cleanLabel, !cleanLabel.isEmpty {
+            pinLabels[item] = cleanLabel
+        } else {
+            pinLabels.removeValue(forKey: item)
+        }
+        
+        Task.detached(priority: .userInitiated, operation: {
+            do {
+                try database.updatePinLabel(item, label: cleanLabel)
+            } catch {
+                Logger.logError(error, message: "Failed to update pin label", category: Logger.clipboard)
+            }
+        })
+    }
+    
     func getUnpinnedHistory() -> [ClipboardItem] {
         // O(n) instead of O(n²) using Set lookup
         return clipboardHistory.filter { !pinnedSet.contains($0) }
@@ -1192,24 +1124,128 @@ final class ClipboardManager {
         return pinnedSet.contains(item)
     }
     
-    func togglePin(_ item: ClipboardItem) {
-        if let database = database {
-            // Use database
-            do {
-                let wasPinned = pinnedSet.contains(item)
-                try database.togglePin(item)
-                
-                // Reload from database
-                loadFromDatabase()
-                
-                let changeType: ClipboardChangeType = wasPinned ? .itemUnpinned(item) : .itemPinned(item)
-                NotificationCenter.default.post(
-                    name: .clipboardHistoryDidChange,
-                    object: nil,
-                    userInfo: ["changeType": changeType]
-                )
-            } catch {
-                Logger.logError(error, message: "Failed to toggle pin in database", category: Logger.clipboard)
+    /// Get total count of unpinned items in database (includes items not yet loaded into memory)
+    func getTotalUnpinnedCount() -> Int {
+        guard let database = database else {
+            return clipboardHistory.count
+        }
+        
+        do {
+            return try database.countUnpinnedItems()
+        } catch {
+            Logger.logError(error, message: "Failed to get total count", category: Logger.clipboard)
+            return clipboardHistory.count
+        }
+    }
+    
+    /// Load more items from database into memory (for on-demand loading of older items)
+    func loadMoreItemsFromDatabase(batchSize: Int? = nil) -> Int {
+        guard let database = database else { return 0 }
+        let effectiveBatchSize = max(1, batchSize ?? defaultLoadMoreBatchSize)
+        let endTimer = Logger.startTiming("Load more from DB (batch: \(effectiveBatchSize))", category: Logger.clipboard)
+        
+        do {
+            let currentCount = clipboardHistory.count
+            let totalCount = try database.countUnpinnedItems()
+            
+            guard currentCount < totalCount else {
+                Logger.log("All items already loaded", category: Logger.clipboard)
+                endTimer()
+                return 0
+            }
+            
+            // Load next batch
+            let newItems = try database.fetchUnpinnedItems(limit: effectiveBatchSize, offset: currentCount)
+            clipboardHistory.append(contentsOf: newItems)
+            
+            Logger.log("Loaded \(newItems.count) more items from database, now have \(clipboardHistory.count) in memory", category: Logger.clipboard)
+            endTimer()
+            return newItems.count
+        } catch {
+            Logger.logError(error, message: "Failed to load more items", category: Logger.clipboard)
+            endTimer()
+            return 0
+        }
+    }
+    
+    /// Search entire database (not just loaded items)
+    func searchDatabase(query: String, limit: Int = 1000) -> [ClipboardItem] {
+        guard let database = database else {
+            // Fallback to in-memory search
+            Logger.log("Database not available, using in-memory search", category: Logger.clipboard)
+            return searchInMemory(query: query)
+        }
+        
+        guard !query.isEmpty else {
+            return []
+        }
+        
+        do {
+            let results = try database.searchItems(query: query, limit: limit)
+            Logger.log("Database search for '\(query)' found \(results.count) results", category: Logger.clipboard)
+            return results
+        } catch {
+            Logger.logError(error, message: "Failed to search database", category: Logger.clipboard)
+            // Fallback to in-memory search
+            return searchInMemory(query: query)
+        }
+    }
+    
+    /// Get count of search results without loading all items
+    func countSearchResults(query: String) -> Int {
+        guard let database = database else {
+            return searchInMemory(query: query).count
+        }
+        
+        guard !query.isEmpty else {
+            return 0
+        }
+        
+        do {
+            return try database.countSearchResults(query: query)
+        } catch {
+            Logger.logError(error, message: "Failed to count search results", category: Logger.clipboard)
+            return searchInMemory(query: query).count
+        }
+    }
+    
+    /// Fallback in-memory search (used when database not available)
+    private func searchInMemory(query: String) -> [ClipboardItem] {
+        let allItems = pinnedItems + clipboardHistory
+        
+        return allItems.filter { item in
+            switch item {
+            case .text(let text):
+                text.localizedStandardContains(query)
+            case .url(let urlString, _):
+                urlString.localizedStandardContains(query)
+            case .file(let fileURL, _):
+                fileURL.path.localizedStandardContains(query)
+            case .code(let code, _):
+                code.localizedStandardContains(query)
+            default:
+                false
+            }
+        }
+    }
+    
+    func togglePin(_ item: ClipboardItem, completion: (() -> Void)? = nil) {
+        if let database {
+            let wasPinned = pinnedSet.contains(item)
+            Task {
+                do {
+                    let collectionId = self.activeCollectionId
+                    try await Task.detached(priority: .userInitiated, operation: {
+                        try database.togglePin(item, collectionId: collectionId)
+                    }).value
+                    await self.reloadFromDatabase(database)
+                    let changeType: ClipboardChangeType = wasPinned ? .itemUnpinned(item) : .itemPinned(item)
+                    NotificationCenter.default.post(name: .clipboardHistoryDidChange, object: nil, userInfo: ["changeType": changeType])
+                    completion?()
+                } catch {
+                    Logger.logError(error, message: "Failed to toggle pin in database", category: Logger.clipboard)
+                    completion?()
+                }
             }
             return
         }
@@ -1244,24 +1280,23 @@ final class ClipboardManager {
             object: nil,
             userInfo: ["changeType": changeType]
         )
+        completion?()
     }
     
-    func deleteItem(_ item: ClipboardItem) {
-        if let database = database {
-            // Use database
-            do {
-                try database.deleteItem(item)
-                
-                // Reload from database
-                loadFromDatabase()
-                
-                NotificationCenter.default.post(
-                    name: .clipboardHistoryDidChange,
-                    object: nil,
-                    userInfo: ["changeType": ClipboardChangeType.fullRebuild]
-                )
-            } catch {
-                Logger.logError(error, message: "Failed to delete item from database", category: Logger.clipboard)
+    func deleteItem(_ item: ClipboardItem, completion: (() -> Void)? = nil) {
+        if let database {
+            Task {
+                do {
+                    try await Task.detached(priority: .userInitiated, operation: {
+                        try database.deleteItem(item)
+                    }).value
+                    await self.reloadFromDatabase(database)
+                    NotificationCenter.default.post(name: .clipboardHistoryDidChange, object: nil, userInfo: ["changeType": ClipboardChangeType.fullRebuild])
+                    completion?()
+                } catch {
+                    Logger.logError(error, message: "Failed to delete item from database", category: Logger.clipboard)
+                    completion?()
+                }
             }
             return
         }
@@ -1286,24 +1321,81 @@ final class ClipboardManager {
             object: nil,
             userInfo: ["changeType": ClipboardChangeType.fullRebuild]
         )
+        completion?()
     }
     
-    func clearHistory() {
-        if let database = database {
-            // Use database
-            do {
-                try database.clearAllHistory()
-                
-                // Reload from database
-                loadFromDatabase()
-                
-                NotificationCenter.default.post(
-                    name: .clipboardHistoryDidChange,
-                    object: nil,
-                    userInfo: ["changeType": ClipboardChangeType.fullRebuild]
-                )
-            } catch {
-                Logger.logError(error, message: "Failed to clear history from database", category: Logger.clipboard)
+    func updateItem(_ oldItem: ClipboardItem, with newItem: ClipboardItem, completion: (() -> Void)? = nil) {
+        if let database {
+            let wasPinned = isPinned(oldItem)
+            let savedLabel = pinLabels[oldItem]
+            let currentCollectionId = activeCollectionId
+            
+            Task {
+                do {
+                    try await Task.detached(priority: .userInitiated, operation: {
+                        let oldCollectionId = try database.getCollectionId(for: oldItem)
+                        try database.deleteItem(oldItem)
+                        _ = try database.insertOrMoveToTop(newItem)
+                        if wasPinned {
+                            let collectionId = oldCollectionId ?? currentCollectionId
+                            try database.togglePin(newItem, collectionId: collectionId)
+                            if let savedLabel {
+                                try database.updatePinLabel(newItem, label: savedLabel)
+                            }
+                        }
+                    }).value
+                    await self.reloadFromDatabase(database)
+                    NotificationCenter.default.post(name: .clipboardHistoryDidChange, object: nil, userInfo: ["changeType": ClipboardChangeType.fullRebuild])
+                    completion?()
+                } catch {
+                    Logger.logError(error, message: "Failed to update item in database", category: Logger.clipboard)
+                    completion?()
+                }
+            }
+            return
+        }
+        
+        // Fallback: in-memory update (shouldn't normally reach here)
+        if let index = clipboardHistory.firstIndex(of: oldItem) {
+            clipboardHistory.remove(at: index)
+            clipboardHistory.insert(newItem, at: index)
+        } else if let index = pinnedItems.firstIndex(of: oldItem) {
+            let savedLabel = pinLabels[oldItem]
+            pinnedItems.remove(at: index)
+            pinnedSet.remove(oldItem)
+            pinLabels.removeValue(forKey: oldItem)
+            pinnedItems.insert(newItem, at: index)
+            pinnedSet.insert(newItem)
+            if let savedLabel { pinLabels[newItem] = savedLabel }
+            savePinned()
+        }
+        
+        NotificationCenter.default.post(
+            name: .clipboardHistoryDidChange,
+            object: nil,
+            userInfo: ["changeType": ClipboardChangeType.fullRebuild]
+        )
+        completion?()
+    }
+    
+    func clearHistory(completion: (() -> Void)? = nil) {
+        if let database {
+            Task {
+                do {
+                    try await Task.detached(priority: .userInitiated, operation: {
+                        try database.clearAllHistory()
+                        if database.needsOptimization() {
+                            try database.optimize()
+                            Logger.log("Database optimized after clearing", category: Logger.clipboard)
+                        }
+                    }).value
+                    await self.reloadFromDatabase(database)
+                    NotificationCenter.default.post(name: .clipboardHistoryDidChange, object: nil, userInfo: ["changeType": ClipboardChangeType.fullRebuild])
+                    completion?()
+                } catch {
+                    Logger.logError(error, message: "Failed to clear history from database", category: Logger.clipboard)
+                    completion?()
+                }
             }
             return
         }
@@ -1316,6 +1408,77 @@ final class ClipboardManager {
             object: nil,
             userInfo: ["changeType": ClipboardChangeType.fullRebuild]
         )
+        completion?()
+    }
+
+    func getImageItemCount() -> Int {
+        if let database {
+            do {
+                return try database.countImageItems()
+            } catch {
+                Logger.logError(error, message: "Failed to count image items", category: Logger.clipboard)
+            }
+        }
+
+        let historyImageCount = clipboardHistory.count(where: { if case .image = $0 { true } else { false } })
+        let pinnedImageCount = pinnedItems.count(where: { if case .image = $0 { true } else { false } })
+        return historyImageCount + pinnedImageCount
+    }
+
+    func deleteAllImages(completion: ((Int) -> Void)? = nil) {
+        if let database {
+            Task {
+                do {
+                    let deletedCount = try await Task.detached(priority: .userInitiated, operation: {
+                        let count = try database.deleteAllImages()
+                        if count > 0, database.needsOptimization() {
+                            try database.optimize()
+                            Logger.log("Database optimized after deleting images", category: Logger.clipboard)
+                        }
+                        return count
+                    }).value
+                    guard deletedCount > 0 else {
+                        completion?(0)
+                        return
+                    }
+                    await self.reloadFromDatabase(database)
+                    NotificationCenter.default.post(name: .clipboardHistoryDidChange, object: nil, userInfo: ["changeType": ClipboardChangeType.fullRebuild])
+                    completion?(deletedCount)
+                } catch {
+                    Logger.logError(error, message: "Failed to delete all images from database", category: Logger.clipboard)
+                    completion?(0)
+                }
+            }
+            return
+        }
+
+        // Legacy fallback
+        let beforeHistory = clipboardHistory.count
+        let beforePinned = pinnedItems.count
+
+        clipboardHistory.removeAll { item in
+            if case .image = item { return true }
+            return false
+        }
+
+        pinnedItems.removeAll { item in
+            if case .image = item { return true }
+            return false
+        }
+
+        pinnedSet = Set(pinnedItems)
+        saveHistory()
+        savePinned()
+
+        let deletedCount = (beforeHistory - clipboardHistory.count) + (beforePinned - pinnedItems.count)
+        if deletedCount > 0 {
+            NotificationCenter.default.post(
+                name: .clipboardHistoryDidChange,
+                object: nil,
+                userInfo: ["changeType": ClipboardChangeType.fullRebuild]
+            )
+        }
+        completion?(deletedCount)
     }
     
     // MARK: - Privacy and Data Management
@@ -1328,7 +1491,7 @@ final class ClipboardManager {
         
         do {
             // Clear database if using SQLite
-            if let database = database {
+            if let database {
                 try database.clearAllData()
                 Logger.log("Cleared SQLite database", category: Logger.clipboard)
             }
@@ -1365,9 +1528,19 @@ final class ClipboardManager {
             Logger.log("Privacy data deletion completed successfully", category: Logger.clipboard)
         } catch {
             Logger.logError(error, message: "Failed to clear cache", category: Logger.clipboard)
-            // Restart monitoring even if there was an error
             startMonitoringClipboard()
             throw error
+        }
+    }
+    
+    // MARK: - Review Prompt
+    
+    private func incrementCopyCountForReview() {
+        let count = UserDefaults.standard.integer(forKey: Self.reviewCopyCountKey) + 1
+        UserDefaults.standard.set(count, forKey: Self.reviewCopyCountKey)
+        
+        if count == Self.reviewCopyThreshold {
+            (NSApp.delegate as? AppDelegate)?.requestReviewIfAppropriate()
         }
     }
 }

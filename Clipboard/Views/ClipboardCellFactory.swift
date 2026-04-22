@@ -1,6 +1,22 @@
 import Cocoa
 import UniformTypeIdentifiers
 
+/// Custom view that captures all mouse events for gesture recognition
+private class ClickableTextView: NSView {
+    override var acceptsFirstResponder: Bool { true }
+    
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        bounds.contains(point) ? self : nil
+    }
+    
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+    }
+    
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func isAccessibilityElement() -> Bool { true }
+}
+
 /// Factory for creating clipboard table view cells
 final class ClipboardCellFactory {
     weak var target: AnyObject?
@@ -31,13 +47,16 @@ final class ClipboardCellFactory {
         header.addArrangedSubview(icon)
         header.addArrangedSubview(label)
         
+        container.setAccessibilityRole(.group)
+        container.setAccessibilityLabel("\(title) section")
+        
         container.addSubview(header)
         // Enhanced padding for section headers
         NSLayoutConstraint.activate([
             header.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
             header.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
-            header.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
-            header.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10)
+            header.topAnchor.constraint(equalTo: container.topAnchor, constant: AppDesign.Spacing.xs),
+            header.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -AppDesign.Spacing.xxs)
         ])
         
         return container
@@ -66,7 +85,7 @@ final class ClipboardCellFactory {
         
         let stackView = NSStackView()
         stackView.orientation = .vertical
-        stackView.spacing = 16 // Enhanced spacing for better visual hierarchy
+        stackView.spacing = AppDesign.Spacing.lg // Enhanced spacing for better visual hierarchy
         stackView.alignment = .centerX
         stackView.translatesAutoresizingMaskIntoConstraints = false
 
@@ -94,6 +113,9 @@ final class ClipboardCellFactory {
         stackView.addArrangedSubview(messageLabel)
         stackView.addArrangedSubview(descriptionLabel)
         
+        container.setAccessibilityRole(.staticText)
+        container.setAccessibilityLabel(isSearching ? "No search results" : "No clipboard history. Copy text or images to see them here.")
+        
         container.addSubview(stackView)
         NSLayoutConstraint.activate([
             // Larger icon for better visual impact
@@ -111,14 +133,16 @@ final class ClipboardCellFactory {
         isPinned: Bool,
         pinTag: Int,
         onCopy: Selector,
-        onPin: Selector
+        onPin: Selector,
+        pinLabel: String? = nil,
+        onEditLabel: Selector? = nil
     ) -> NSView {
         // Main container view
         let containerView = NSView()
         containerView.wantsLayer = true
         
         // Enhanced corner radius for modern Apple design (8pt for better visual appeal)
-        containerView.layer?.cornerRadius = 8
+        containerView.layer?.cornerRadius = AppDesign.CornerRadius.sm
         containerView.layer?.masksToBounds = false
         
         // Subtle shadow for depth (only when not selected)
@@ -127,36 +151,16 @@ final class ClipboardCellFactory {
         containerView.shadow?.shadowColor = NSColor.black.withAlphaComponent(0.06)
         containerView.shadow?.shadowOffset = NSSize(width: 0, height: 1)
         
-        // Layout row: content + spacer + actions
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.spacing = 10 // Reduced to fit constraints better
-        row.alignment = .centerY
-        row.translatesAutoresizingMaskIntoConstraints = false
-        row.distribution = .fill
-        containerView.addSubview(row)
-
-        // Fixed content width for consistent text/image sizing
-        // Calculation: 300pt column - 28pt padding (14 each) - 10pt spacing - 62pt buttons (28+6+28) = 200pt
-        // Using 198pt to ensure all constraints fit comfortably with some margin
-        let contentWidth: CGFloat = 198
-
-        // Content container (text or image)
         let contentContainer = NSView()
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
-        row.addArrangedSubview(contentContainer)
-        // Set content width - use >= constraint to allow flexibility
-        contentContainer.widthAnchor.constraint(greaterThanOrEqualToConstant: contentWidth).isActive = true
-        // Set preferred width with high priority (but not required)
-        let preferredWidthConstraint = contentContainer.widthAnchor.constraint(equalToConstant: contentWidth)
-        preferredWidthConstraint.priority = .defaultHigh
-        preferredWidthConstraint.isActive = true
-        // Content should grow to fill available space but respect minimum
-        contentContainer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        contentContainer.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        containerView.addSubview(contentContainer)
 
         switch item {
         case .text(let text):
+            // Use a clickable view wrapper to ensure double-clicks work
+            let clickableWrapper = ClickableTextView()
+            clickableWrapper.translatesAutoresizingMaskIntoConstraints = false
+            
             let textField = TruncatedTextField(labelWithString: text)
             // Enhanced typography: slightly larger for better readability
             textField.font = .systemFont(ofSize: NSFont.systemFontSize + 0.5, weight: .regular)
@@ -170,56 +174,105 @@ final class ClipboardCellFactory {
             textField.maximumNumberOfLines = 3
             textField.lineBreakMode = .byTruncatingTail
             textField.alignment = .left
-            contentContainer.addSubview(textField)
+            // Make text field completely non-interactive so events pass through to wrapper
+            textField.refusesFirstResponder = true
+            
+            clickableWrapper.addSubview(textField)
+            contentContainer.addSubview(clickableWrapper)
+            
+            let detectedColor = ColorDetector.detectColor(in: text)
+            let textLeading: NSLayoutAnchor<NSLayoutXAxisAnchor>
+            
+            if let color = detectedColor {
+                let swatch = NSView()
+                swatch.wantsLayer = true
+                swatch.layer?.backgroundColor = color.cgColor
+                swatch.layer?.cornerRadius = 4
+                swatch.layer?.borderWidth = 1
+                swatch.layer?.borderColor = NSColor.separatorColor.cgColor
+                swatch.translatesAutoresizingMaskIntoConstraints = false
+                clickableWrapper.addSubview(swatch)
+                
+                let swatchSize: CGFloat = 18
+                NSLayoutConstraint.activate([
+                    swatch.leadingAnchor.constraint(equalTo: clickableWrapper.leadingAnchor),
+                    swatch.centerYAnchor.constraint(equalTo: textField.firstBaselineAnchor, constant: -4),
+                    swatch.widthAnchor.constraint(equalToConstant: swatchSize),
+                    swatch.heightAnchor.constraint(equalToConstant: swatchSize),
+                ])
+                textLeading = swatch.trailingAnchor
+            } else {
+                textLeading = clickableWrapper.leadingAnchor
+            }
+            
             NSLayoutConstraint.activate([
-                textField.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
-                textField.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
-                textField.topAnchor.constraint(equalTo: contentContainer.topAnchor),
-                textField.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor)
+                clickableWrapper.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
+                clickableWrapper.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
+                clickableWrapper.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+                clickableWrapper.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
+                
+                textField.leadingAnchor.constraint(equalTo: textLeading, constant: detectedColor != nil ? AppDesign.Spacing.xs : 0),
+                textField.trailingAnchor.constraint(equalTo: clickableWrapper.trailingAnchor),
+                textField.topAnchor.constraint(equalTo: clickableWrapper.topAnchor),
+                textField.bottomAnchor.constraint(equalTo: clickableWrapper.bottomAnchor)
             ])
             
+            // Add gesture to the wrapper
+            let textDoubleClick = NSClickGestureRecognizer(target: target, action: #selector(ClipboardWindowController.handleCellDoubleClick(_:)))
+            textDoubleClick.numberOfClicksRequired = 2
+            textDoubleClick.delaysPrimaryMouseButtonEvents = false
+            clickableWrapper.addGestureRecognizer(textDoubleClick)
+            objc_setAssociatedObject(clickableWrapper, "pinTag", NSNumber(value: pinTag), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            
+            // Set tooltip on wrapper to show full text
+            clickableWrapper.toolTip = text
+            
         case .url(let urlString, let metadata):
-            createURLCell(urlString: urlString, metadata: metadata, in: contentContainer)
+            createURLCell(urlString: urlString, metadata: metadata, in: contentContainer, pinTag: pinTag)
             
         case .file(let fileURL, let metadata):
-            createFileCell(fileURL: fileURL, metadata: metadata, in: contentContainer)
+            createFileCell(fileURL: fileURL, metadata: metadata, in: contentContainer, pinTag: pinTag)
             
         case .richText(let data):
-            createRichTextCell(data: data, in: contentContainer)
+            createRichTextCell(data: data, in: contentContainer, pinTag: pinTag)
             
         case .code(let code, let metadata):
-            createCodeCell(code: code, language: metadata?.language, in: contentContainer)
+            createCodeCell(code: code, language: metadata?.language, in: contentContainer, pinTag: pinTag)
             
         case .image(let imageData):
             if let image = NSImage(data: imageData) {
                 let imageView = NSImageView(image: image)
                 imageView.imageScaling = .scaleProportionallyDown
+                imageView.imageAlignment = .alignTopLeft
+                imageView.wantsLayer = true
                 imageView.translatesAutoresizingMaskIntoConstraints = false
+                imageView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
                 contentContainer.addSubview(imageView)
                 NSLayoutConstraint.activate([
                     imageView.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
                     imageView.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
                     imageView.topAnchor.constraint(equalTo: contentContainer.topAnchor),
                     imageView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
-                    imageView.heightAnchor.constraint(lessThanOrEqualToConstant: 150)
                 ])
+                
+                addDoubleClickGesture(to: imageView, pinTag: pinTag)
+                
+                let hoverTracking = NSTrackingArea(
+                    rect: .zero,
+                    options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                    owner: target,
+                    userInfo: ["imageView": imageView, "imageData": imageData]
+                )
+                imageView.addTrackingArea(hoverTracking)
             }
         }
 
-        // Actions stack
-        let actions = NSStackView()
-        actions.orientation = .horizontal
-        actions.spacing = 6 // Optimal spacing between buttons
-        actions.alignment = .centerY
-        actions.translatesAutoresizingMaskIntoConstraints = false
-        // Actions stack should maintain size but can compress if absolutely necessary
-        actions.setContentHuggingPriority(.required, for: .horizontal)
-        actions.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        // Action buttons — pinned to trailing edge so they always align across rows
+        let buttonSize: CGFloat = 28
+        let buttonGap: CGFloat = AppDesign.Spacing.xs
         
-        // Copy button
         guard let copyImage = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "Copy") else {
             Logger.log("Failed to create copy button image", level: .error, category: Logger.ui)
-            // Fallback button
             let copyButton = NSButton(title: "Copy", target: target, action: onCopy)
             copyButton.tag = pinTag
             return copyButton
@@ -230,20 +283,11 @@ final class ClipboardCellFactory {
         copyButton.translatesAutoresizingMaskIntoConstraints = false
         copyButton.tag = pinTag
         copyButton.toolTip = "Copy to clipboard"
-        // Enhanced button styling with better visual feedback
+        copyButton.setAccessibilityLabel("Copy to clipboard")
         copyButton.contentTintColor = .secondaryLabelColor
-        // Enable layer for smooth animations
         copyButton.wantsLayer = true
-        // Standard button size - optimal touch target (28pt per Apple HIG)
-        // Allow buttons to compress slightly if absolutely necessary (lower priority)
-        let copyWidthConstraint = copyButton.widthAnchor.constraint(equalToConstant: 28)
-        copyWidthConstraint.priority = .defaultHigh // High priority but not required
-        copyWidthConstraint.isActive = true
-        copyButton.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        copyButton.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        actions.addArrangedSubview(copyButton)
+        containerView.addSubview(copyButton)
         
-        // Hover tracking for pointer cursor
         let copyTracking = NSTrackingArea(
             rect: .zero,
             options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
@@ -252,19 +296,109 @@ final class ClipboardCellFactory {
         )
         copyButton.addTrackingArea(copyTracking)
 
-        // Pin/unpin button
         let pinButton = createPinButton(for: item, isPinned: isPinned, pinTag: pinTag, action: onPin)
-        actions.addArrangedSubview(pinButton)
+        pinButton.translatesAutoresizingMaskIntoConstraints = false
+        containerView.addSubview(pinButton)
 
-        row.addArrangedSubview(actions)
+        // Tag button for editing label on pinned items
+        var tagButton: NSButton?
+        if isPinned, let onEditLabel {
+            let symbolName = pinLabel != nil ? "tag.fill" : "tag"
+            if let tagImage = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Edit label") {
+                let btn = NSButton(image: tagImage, target: target, action: onEditLabel)
+                btn.bezelStyle = .inline
+                btn.isBordered = false
+                btn.translatesAutoresizingMaskIntoConstraints = false
+                btn.tag = pinTag
+                btn.toolTip = pinLabel ?? "Add label"
+                btn.setAccessibilityLabel("Edit label")
+                btn.contentTintColor = .tertiaryLabelColor
+                containerView.addSubview(btn)
+                tagButton = btn
+            }
+        }
 
-        // Enhanced padding for better visual breathing room
+        let padding: CGFloat = 14
+        let verticalPadding: CGFloat = 7
+        
+        var labelView: NSTextField?
+        if let pinLabel, !pinLabel.isEmpty {
+            let label = NSTextField(labelWithString: pinLabel)
+            label.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+            label.textColor = .tertiaryLabelColor
+            label.maximumNumberOfLines = 1
+            label.lineBreakMode = .byTruncatingTail
+            label.translatesAutoresizingMaskIntoConstraints = false
+            containerView.addSubview(label)
+            labelView = label
+        }
+        
+        // The leftmost button that content trails against
+        let contentTrailingAnchor: NSLayoutXAxisAnchor
+        
+        if let tagButton {
+            contentTrailingAnchor = tagButton.leadingAnchor
+            NSLayoutConstraint.activate([
+                tagButton.trailingAnchor.constraint(equalTo: copyButton.leadingAnchor, constant: -buttonGap),
+                tagButton.centerYAnchor.constraint(equalTo: containerView.centerYAnchor),
+                tagButton.widthAnchor.constraint(equalToConstant: buttonSize),
+                tagButton.heightAnchor.constraint(equalToConstant: buttonSize),
+            ])
+        } else {
+            contentTrailingAnchor = copyButton.leadingAnchor
+        }
+        
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 14),
-            row.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -14),
-            row.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 10),
-            row.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: -10),
+            pinButton.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -padding),
+            pinButton.centerYAnchor.constraint(equalTo: containerView.centerYAnchor),
+            pinButton.widthAnchor.constraint(equalToConstant: buttonSize),
+            pinButton.heightAnchor.constraint(equalToConstant: buttonSize),
+            
+            copyButton.trailingAnchor.constraint(equalTo: pinButton.leadingAnchor, constant: -buttonGap),
+            copyButton.centerYAnchor.constraint(equalTo: containerView.centerYAnchor),
+            copyButton.widthAnchor.constraint(equalToConstant: buttonSize),
+            copyButton.heightAnchor.constraint(equalToConstant: buttonSize),
+            
+            contentContainer.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: padding),
+            contentContainer.trailingAnchor.constraint(equalTo: contentTrailingAnchor, constant: -10),
+            contentContainer.topAnchor.constraint(equalTo: containerView.topAnchor, constant: verticalPadding),
         ])
+        
+        if let labelView {
+            NSLayoutConstraint.activate([
+                contentContainer.bottomAnchor.constraint(equalTo: labelView.topAnchor, constant: -2),
+                labelView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: padding),
+                labelView.trailingAnchor.constraint(equalTo: copyButton.leadingAnchor, constant: -10),
+                labelView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: -verticalPadding),
+            ])
+        } else {
+            contentContainer.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: -verticalPadding).isActive = true
+        }
+        
+        
+        // Accessibility: announce content type and text for VoiceOver
+        containerView.setAccessibilityRole(.cell)
+        let accessibilityLabel: String
+        switch item {
+        case .text(let text):
+            accessibilityLabel = "Text: \(text.prefix(100))"
+        case .url(let url, let metadata):
+            accessibilityLabel = "Link: \(metadata?.title ?? url)"
+        case .file(_, let metadata):
+            accessibilityLabel = "File: \(metadata.fileName)"
+        case .richText:
+            accessibilityLabel = "Rich text"
+        case .code(let code, _):
+            accessibilityLabel = "Code: \(code.prefix(80))"
+        case .image:
+            accessibilityLabel = "Image"
+        }
+        containerView.setAccessibilityLabel(accessibilityLabel)
+        if isPinned {
+            containerView.setAccessibilityHelp("Pinned item. Double-click to copy.")
+        } else {
+            containerView.setAccessibilityHelp("Double-click to copy.")
+        }
         
         return containerView
     }
@@ -295,8 +429,8 @@ final class ClipboardCellFactory {
         button.heightAnchor.constraint(equalToConstant: 28).isActive = true
         button.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         button.tag = pinTag
+        button.setAccessibilityLabel(isPinned ? "Unpin item" : "Pin item")
         
-        // Hover tracking for pointer cursor
         let tracking = NSTrackingArea(
             rect: .zero,
             options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
@@ -309,39 +443,22 @@ final class ClipboardCellFactory {
     
     // MARK: - Content Type Specific Cell Creators
     
-    private func createURLCell(urlString: String, metadata: URLMetadata?, in container: NSView) {
+    private func createURLCell(urlString: String, metadata: URLMetadata?, in container: NSView, pinTag: Int) {
         let stackView = NSStackView()
         stackView.orientation = .vertical
-        stackView.spacing = 4
+        stackView.spacing = AppDesign.Spacing.xxs
         stackView.alignment = .leading
         stackView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(stackView)
         
-        // URL row with icon
-        let urlRow = NSStackView()
-        urlRow.orientation = .horizontal
-        urlRow.spacing = 6
-        urlRow.alignment = .centerY
-        
-        // Link icon
-        if let linkIcon = NSImage(systemSymbolName: "link", accessibilityDescription: "URL") {
-            let iconView = NSImageView(image: linkIcon)
-            iconView.contentTintColor = .systemBlue
-            iconView.imageScaling = .scaleProportionallyUpOrDown
-            iconView.translatesAutoresizingMaskIntoConstraints = false
-            iconView.widthAnchor.constraint(equalToConstant: 14).isActive = true
-            iconView.heightAnchor.constraint(equalToConstant: 14).isActive = true
-            urlRow.addArrangedSubview(iconView)
-        }
-        
-        // URL text
-        let urlField = TruncatedTextField(labelWithString: urlString)
+        // URL text — percent-decode for readability, blue color signals "link"
+        let displayURL = urlString.removingPercentEncoding ?? urlString
+        let urlField = TruncatedTextField(labelWithString: displayURL)
         urlField.font = .systemFont(ofSize: NSFont.systemFontSize + 0.5, weight: .medium)
         urlField.textColor = .systemBlue
         urlField.maximumNumberOfLines = 1
-        urlRow.addArrangedSubview(urlField)
-        
-        stackView.addArrangedSubview(urlRow)
+        urlField.toolTip = urlString
+        stackView.addArrangedSubview(urlField)
         
         // Title or domain if available
         if let title = metadata?.title, !title.isEmpty {
@@ -364,87 +481,54 @@ final class ClipboardCellFactory {
             stackView.topAnchor.constraint(equalTo: container.topAnchor),
             stackView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         ])
+        
+        // Add double-click gesture
+        addDoubleClickGesture(to: stackView, pinTag: pinTag)
     }
     
-    private func createFileCell(fileURL: URL, metadata: FileMetadata, in container: NSView) {
+    private func createFileCell(fileURL: URL, metadata: FileMetadata, in container: NSView, pinTag: Int) {
         let stackView = NSStackView()
         stackView.orientation = .vertical
-        stackView.spacing = 4
+        stackView.spacing = AppDesign.Spacing.xxs
         stackView.alignment = .leading
         stackView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(stackView)
-        
-        // File row with icon
-        let fileRow = NSStackView()
-        fileRow.orientation = .horizontal
-        fileRow.spacing = 6
-        fileRow.alignment = .centerY
-        
-        // File icon (use system icon for file type)
-        let fileIcon: NSImage
-        if #available(macOS 12.0, *), let fileType = metadata.fileType, let contentType = UTType(filenameExtension: fileType) {
-            fileIcon = NSWorkspace.shared.icon(for: contentType)
-        } else if #available(macOS 12.0, *) {
-            // Fallback: use generic document icon if we can't determine content type
-            fileIcon = NSWorkspace.shared.icon(for: .data)
-        } else {
-            // Pre-macOS 12 fallback
-            fileIcon = NSWorkspace.shared.icon(forFileType: metadata.fileType ?? "")
-        }
-        let iconView = NSImageView(image: fileIcon)
-        iconView.imageScaling = .scaleProportionallyUpOrDown
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        iconView.widthAnchor.constraint(equalToConstant: 16).isActive = true
-        iconView.heightAnchor.constraint(equalToConstant: 16).isActive = true
-        fileRow.addArrangedSubview(iconView)
         
         // File name
         let fileNameField = TruncatedTextField(labelWithString: metadata.fileName)
         fileNameField.font = .systemFont(ofSize: NSFont.systemFontSize + 0.5, weight: .medium)
         fileNameField.textColor = .labelColor
         fileNameField.maximumNumberOfLines = 1
-        fileRow.addArrangedSubview(fileNameField)
+        stackView.addArrangedSubview(fileNameField)
         
-        stackView.addArrangedSubview(fileRow)
+        // Compact metadata line: containing folder • size • time
+        var details: [String] = []
         
-        // File path and metadata
-        let pathRow = NSStackView()
-        pathRow.orientation = .horizontal
-        pathRow.spacing = 8
-        pathRow.alignment = .centerY
+        let parentName = fileURL.deletingLastPathComponent().lastPathComponent
+        if !parentName.isEmpty && parentName != "/" {
+            details.append(parentName)
+        }
         
-        // Path
-        let pathField = TruncatedTextField(labelWithString: fileURL.path)
-        pathField.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        pathField.textColor = .secondaryLabelColor
-        pathField.maximumNumberOfLines = 1
-        pathRow.addArrangedSubview(pathField)
-        
-        // File size and date if available
-        var metadataString = ""
         if let fileSize = metadata.fileSize {
             let formatter = ByteCountFormatter()
             formatter.countStyle = .file
-            metadataString += formatter.string(fromByteCount: fileSize)
+            details.append(formatter.string(fromByteCount: fileSize))
         }
         if let modDate = metadata.modificationDate {
             let dateFormatter = DateFormatter()
             dateFormatter.dateStyle = .none
             dateFormatter.timeStyle = .short
-            if !metadataString.isEmpty {
-                metadataString += " • "
-            }
-            metadataString += dateFormatter.string(from: modDate)
+            details.append(dateFormatter.string(from: modDate))
         }
         
-        if !metadataString.isEmpty {
-            let metadataField = TruncatedTextField(labelWithString: metadataString)
-            metadataField.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-            metadataField.textColor = .tertiaryLabelColor
-            pathRow.addArrangedSubview(metadataField)
+        if !details.isEmpty {
+            let detailField = TruncatedTextField(labelWithString: details.joined(separator: " · "))
+            detailField.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            detailField.textColor = .secondaryLabelColor
+            detailField.maximumNumberOfLines = 1
+            detailField.toolTip = fileURL.path
+            stackView.addArrangedSubview(detailField)
         }
-        
-        stackView.addArrangedSubview(pathRow)
         
         NSLayoutConstraint.activate([
             stackView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -452,9 +536,12 @@ final class ClipboardCellFactory {
             stackView.topAnchor.constraint(equalTo: container.topAnchor),
             stackView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         ])
+        
+        // Add double-click gesture
+        addDoubleClickGesture(to: stackView, pinTag: pinTag)
     }
     
-    private func createRichTextCell(data: Data, in container: NSView) {
+    private func createRichTextCell(data: Data, in container: NSView, pinTag: Int) {
         // Extract plain text from rich text for consistent dark theme display
         // Rich text with formatting creates white backgrounds that clash with dark UI
         let textField: TruncatedTextField
@@ -484,40 +571,23 @@ final class ClipboardCellFactory {
             textField.topAnchor.constraint(equalTo: container.topAnchor),
             textField.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         ])
+        
+        // Add double-click gesture
+        addDoubleClickGesture(to: textField, pinTag: pinTag)
     }
     
-    private func createCodeCell(code: String, language: String?, in container: NSView) {
+    private func createCodeCell(code: String, language: String?, in container: NSView, pinTag: Int) {
         let stackView = NSStackView()
         stackView.orientation = .vertical
-        stackView.spacing = 4
+        stackView.spacing = AppDesign.Spacing.xxs
         stackView.alignment = .leading
         stackView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(stackView)
         
-        // Code icon and label row
-        let headerRow = NSStackView()
-        headerRow.orientation = .horizontal
-        headerRow.spacing = 6
-        headerRow.alignment = .centerY
-        
-        // Code icon
-        if let codeIcon = NSImage(systemSymbolName: "curlybraces", accessibilityDescription: "Code") {
-            let iconView = NSImageView(image: codeIcon)
-            iconView.contentTintColor = .secondaryLabelColor
-            iconView.imageScaling = .scaleProportionallyUpOrDown
-            iconView.translatesAutoresizingMaskIntoConstraints = false
-            iconView.widthAnchor.constraint(equalToConstant: 14).isActive = true
-            iconView.heightAnchor.constraint(equalToConstant: 14).isActive = true
-            headerRow.addArrangedSubview(iconView)
-        }
-        
-        // "Code" label
         let codeLabel = NSTextField(labelWithString: "Code")
         codeLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
-        codeLabel.textColor = .secondaryLabelColor
-        headerRow.addArrangedSubview(codeLabel)
-        
-        stackView.addArrangedSubview(headerRow)
+        codeLabel.textColor = .tertiaryLabelColor
+        stackView.addArrangedSubview(codeLabel)
         
         // Code preview (truncated, monospace)
         let codeField = TruncatedTextField(labelWithString: code)
@@ -534,6 +604,19 @@ final class ClipboardCellFactory {
             stackView.topAnchor.constraint(equalTo: container.topAnchor),
             stackView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         ])
+        
+        // Add double-click gesture
+        addDoubleClickGesture(to: stackView, pinTag: pinTag)
+    }
+    
+    // MARK: - Double-Click Gesture Helper
+    
+    private func addDoubleClickGesture(to view: NSView, pinTag: Int) {
+        let doubleClick = NSClickGestureRecognizer(target: target, action: #selector(ClipboardWindowController.handleCellDoubleClick(_:)))
+        doubleClick.numberOfClicksRequired = 2
+        doubleClick.delaysPrimaryMouseButtonEvents = false
+        view.addGestureRecognizer(doubleClick)
+        objc_setAssociatedObject(view, "pinTag", NSNumber(value: pinTag), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
 }
 

@@ -11,7 +11,7 @@ class TruncatedTextField: NSTextField {
             fullText = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             
             // Remove newlines from the string
-            fullText = fullText.replacingOccurrences(of: "\n", with: " ")
+            fullText = fullText.replacing("\n", with: " ")
             
             // Let NSTextField handle truncation naturally with proper ellipsis
             // The lineBreakMode and maximumNumberOfLines properties will handle truncation

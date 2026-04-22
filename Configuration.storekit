@@ -1,0 +1,36 @@
+{
+  "identifier" : "E7D4E9C8",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+    {
+      "displayPrice" : "6.00",
+      "familyShareable" : false,
+      "internalID" : "6720158496",
+      "localizations" : [
+        {
+          "description" : "Unlock unlimited clipboard history, smart search, and all premium features forever with a one-time payment.",
+          "displayName" : "ClipShelf Lifetime",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "Jerome.Clipboard.lifetime",
+      "referenceName" : "Lifetime Purchase",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_applicationInternalID" : "6720158481",
+    "_developerTeamID" : "YOUR_TEAM_ID",
+    "_lastSynchronizedDate" : 754423859.88969004
+  },
+  "subscriptionGroups" : [
+
+  ],
+  "version" : {
+    "major" : 3,
+    "minor" : 0
+  }
+}
+

@@ -1,464 +1,851 @@
 import Cocoa
 import ServiceManagement
-import ObjectiveC
-
-// Note: Using hashValue of strings for associated object keys to avoid unsafe pointer warnings
+import StoreKit
 
 class PreferencesViewController: NSViewController {
     private let shortcutComboBox = NSComboBox()
+    private let recordShortcutButton = NSButton()
     private let saveButton = NSButton()
-    private let launchAtLoginCheckbox = NSButton(checkboxWithTitle: "Launch at login", target: nil, action: nil)
-    private let closeOnCopyCheckbox = NSButton(checkboxWithTitle: "Close app on copy", target: nil, action: nil)
+    private let cancelButton = NSButton()
+    private var shortcutKeyMonitor: Any?
+    private var isRecordingShortcut = false
+    
+    // Native macOS Toggles
+    private let launchAtLoginToggle = NSSwitch()
+    private let closeOnCopyToggle = NSSwitch()
+    private let disableHapticFeedbackToggle = NSSwitch()
+    
+    // Action shortcut combo boxes (replaces objc_setAssociatedObject)
+    private var pinComboBox: NSComboBox?
+    private var unpinComboBox: NSComboBox?
+    private var editComboBox: NSComboBox?
+    
+    private let scrollView = NSScrollView()
     private let stackView = NSStackView()
     private let maxImageSizeSlider = NSSlider()
     private let maxImageSizeLabel = NSTextField(labelWithString: "")
-    private let disableHapticFeedbackCheckbox = NSButton(checkboxWithTitle: "Disable haptic feedback (sounds)", target: nil, action: nil)
+    private static var launchAtLoginStatusCache: Bool?
+    private static var didAttemptLaunchAtLoginStatusSync = false
     
     override func loadView() {
         Logger.log("Loading preferences view", category: Logger.ui)
         self.view = NSView()
+        self.view.frame = NSRect(x: 0, y: 0, width: 520, height: 600)
         setupUI()
     }
 
     private func setupUI() {
         Logger.log("Setting up preferences UI", category: Logger.ui)
         
-        // Main container with better padding following Apple HIG
+        // Clear all existing subviews and arranged subviews
+        view.subviews.forEach { $0.removeFromSuperview() }
+        stackView.arrangedSubviews.forEach { stackView.removeArrangedSubview($0); $0.removeFromSuperview() }
+        
+        // Main container
         let containerView = NSView()
         containerView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(containerView)
         
-        // Main stack view for vertical layout with better spacing
+        // Scroll view for content
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
+        containerView.addSubview(scrollView)
+        
+        // Document view for scroll view
+        let documentView = NSView()
+        documentView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.documentView = documentView
+        
+        // Main stack view for vertical layout
         stackView.orientation = .vertical
         stackView.alignment = .leading
-        stackView.spacing = 28 // Tighter spacing for better visual grouping
-        stackView.edgeInsets = NSEdgeInsets(top: 36, left: 44, bottom: 36, right: 44)
+        stackView.spacing = AppDesign.Spacing.xl
+        stackView.edgeInsets = NSEdgeInsets(top: AppDesign.Spacing.xl, left: AppDesign.Spacing.xl, bottom: AppDesign.Spacing.xl, right: AppDesign.Spacing.xl)
         stackView.translatesAutoresizingMaskIntoConstraints = false
-        containerView.addSubview(stackView)
+        documentView.addSubview(stackView)
 
-        // Set accessibility for main view
+        // Set accessibility
         view.setAccessibilityRole(.group)
         view.setAccessibilityLabel("Preferences")
         view.setAccessibilityHelp("Configure application settings")
 
-        // Constraints
-        NSLayoutConstraint.activate([
-            containerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            containerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            containerView.topAnchor.constraint(equalTo: view.topAnchor),
-            containerView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            
-            stackView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
-            stackView.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
-            stackView.topAnchor.constraint(equalTo: containerView.topAnchor),
-        ])
-        
-        // Button container constraints (needed before constraining stack view bottom)
-        let buttonContainer = NSStackView()
-        buttonContainer.orientation = .horizontal
-        buttonContainer.alignment = .trailing
+        // Fixed button container at bottom
+        let buttonContainer = NSView()
         buttonContainer.translatesAutoresizingMaskIntoConstraints = false
         containerView.addSubview(buttonContainer)
+        
+        // Separator line above button
+        let separator = NSBox()
+        separator.boxType = .separator
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        buttonContainer.addSubview(separator)
 
-        // Save button with enhanced modern styling
+        // Cancel button
+        cancelButton.title = "Cancel"
+        cancelButton.bezelStyle = .rounded
+        cancelButton.keyEquivalent = "\u{1b}" // Escape key
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelSettings)
+        cancelButton.translatesAutoresizingMaskIntoConstraints = false
+        buttonContainer.addSubview(cancelButton)
+
+        cancelButton.setAccessibilityRole(.button)
+        cancelButton.setAccessibilityLabel("Cancel")
+        cancelButton.setAccessibilityHelp("Close without saving changes")
+
+        // Save button
         saveButton.title = "Save"
         saveButton.bezelStyle = .rounded
         saveButton.keyEquivalent = "\r"
         saveButton.target = self
         saveButton.action = #selector(saveShortcut)
-        saveButton.font = .systemFont(ofSize: 14, weight: .semibold)
         saveButton.contentTintColor = .controlAccentColor
-        buttonContainer.addArrangedSubview(saveButton)
+        saveButton.translatesAutoresizingMaskIntoConstraints = false
+        buttonContainer.addSubview(saveButton)
 
         saveButton.setAccessibilityRole(.button)
         saveButton.setAccessibilityLabel("Save preferences")
         saveButton.setAccessibilityHelp("Save all preference changes")
 
-        // Button container constraints
+        // Constraints
         NSLayoutConstraint.activate([
-            buttonContainer.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -44),
-            buttonContainer.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: -36),
+            // Container fills view
+            containerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            containerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            containerView.topAnchor.constraint(equalTo: view.topAnchor),
+            containerView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            
+            // Scroll view fills top portion
+            scrollView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: containerView.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: buttonContainer.topAnchor),
+            
+            // Stack view in document view
+            stackView.leadingAnchor.constraint(equalTo: documentView.leadingAnchor),
+            stackView.trailingAnchor.constraint(equalTo: documentView.trailingAnchor),
+            stackView.topAnchor.constraint(equalTo: documentView.topAnchor),
+            stackView.bottomAnchor.constraint(equalTo: documentView.bottomAnchor),
+            stackView.widthAnchor.constraint(equalTo: scrollView.widthAnchor),
+            
+            // Button container at bottom
+            buttonContainer.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
+            buttonContainer.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
+            buttonContainer.bottomAnchor.constraint(equalTo: containerView.bottomAnchor),
+            buttonContainer.heightAnchor.constraint(equalToConstant: 52),
+            
+            // Separator
+            separator.leadingAnchor.constraint(equalTo: buttonContainer.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: buttonContainer.trailingAnchor),
+            separator.topAnchor.constraint(equalTo: buttonContainer.topAnchor),
+            
+            // Save button (right side)
+            saveButton.trailingAnchor.constraint(equalTo: buttonContainer.trailingAnchor, constant: -AppDesign.Spacing.xl),
+            saveButton.centerYAnchor.constraint(equalTo: buttonContainer.centerYAnchor),
+            saveButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 80),
+            
+            // Cancel button (left of Save button)
+            cancelButton.trailingAnchor.constraint(equalTo: saveButton.leadingAnchor, constant: -AppDesign.Spacing.md),
+            cancelButton.centerYAnchor.constraint(equalTo: buttonContainer.centerYAnchor),
+            cancelButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 80),
         ])
         
-        // Constrain stack view bottom to be above button container with spacing
-        NSLayoutConstraint.activate([
-            stackView.bottomAnchor.constraint(lessThanOrEqualTo: buttonContainer.topAnchor, constant: -28),
-        ])
+        // ===== CONTENT SECTIONS =====
+        
+        // 1. License Section
+        addSectionTitle("License")
+        let statusRow = createTrialStatusRow()
+        stackView.addArrangedSubview(statusRow)
+        
+        #if DEBUG
+        // Debug controls (only in debug builds)
+        addSectionTitle("Debug Controls")
+        let debugRow = createDebugControlsRow()
+        stackView.addArrangedSubview(debugRow)
+        addSeparator()
+        #endif
 
-        // Keyboard Shortcuts section - Enhanced design with beautiful card container
-        let shortcutsTitle = createSectionTitle("Keyboard Shortcuts")
-        stackView.addArrangedSubview(shortcutsTitle)
-        shortcutsTitle.setAccessibilityRole(.staticText)
-        shortcutsTitle.setAccessibilityLabel("Keyboard Shortcuts section")
+        // 2. Keyboard Shortcuts Section
+        addSectionTitle("Keyboard Shortcuts")
         
-        // Create a beautiful card container for shortcuts with subtle background
-        let shortcutsCard = NSView()
-        shortcutsCard.wantsLayer = true
-        shortcutsCard.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-        shortcutsCard.layer?.cornerRadius = 10
-        shortcutsCard.translatesAutoresizingMaskIntoConstraints = false
+        // Open App shortcut (always read current value from UserDefaults)
+        let currentShortcut = UserDefaults.standard.appShortcut
+        Logger.log("Loading preferences with shortcut: \(currentShortcut)", category: Logger.ui)
         
-        // Subtle shadow for depth
-        shortcutsCard.shadow = NSShadow()
-        shortcutsCard.shadow?.shadowBlurRadius = 8
-        shortcutsCard.shadow?.shadowColor = NSColor.black.withAlphaComponent(0.1)
-        shortcutsCard.shadow?.shadowOffset = NSSize(width: 0, height: -1)
-        
-        let shortcutsCardContent = NSStackView()
-        shortcutsCardContent.orientation = .vertical
-        shortcutsCardContent.spacing = 20
-        shortcutsCardContent.alignment = .leading
-        shortcutsCardContent.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
-        shortcutsCardContent.translatesAutoresizingMaskIntoConstraints = false
-        shortcutsCard.addSubview(shortcutsCardContent)
-        
-        NSLayoutConstraint.activate([
-            shortcutsCardContent.leadingAnchor.constraint(equalTo: shortcutsCard.leadingAnchor),
-            shortcutsCardContent.trailingAnchor.constraint(equalTo: shortcutsCard.trailingAnchor),
-            shortcutsCardContent.topAnchor.constraint(equalTo: shortcutsCard.topAnchor),
-            shortcutsCardContent.bottomAnchor.constraint(equalTo: shortcutsCard.bottomAnchor)
-        ])
-        
-        // Open App shortcut - standalone with icon
-        let openAppRow = createShortcutRow(
+        let openAppRow = createAppShortcutRow(
             label: "Open App",
-            icon: "command.square",
             comboBox: shortcutComboBox,
-            options: ["⌘ ⇧ V", "⌘ ⌥ V", "⌃ ⌥ V"],
-            defaultValue: UserDefaults.standard.appShortcut
+            defaultValue: currentShortcut
         )
-        shortcutComboBox.setAccessibilityRole(.popUpButton)
-        shortcutComboBox.setAccessibilityLabel("Keyboard shortcut to open the clipboard history")
-        shortcutsCardContent.addArrangedSubview(openAppRow)
+        stackView.addArrangedSubview(openAppRow)
         
-        // Elegant divider for visual separation
-        let divider1 = NSView()
-        divider1.wantsLayer = true
-        divider1.layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.4).cgColor
-        divider1.translatesAutoresizingMaskIntoConstraints = false
-        shortcutsCardContent.addArrangedSubview(divider1)
-        NSLayoutConstraint.activate([
-            divider1.heightAnchor.constraint(equalToConstant: 1),
-            divider1.leadingAnchor.constraint(equalTo: shortcutsCardContent.leadingAnchor),
-            divider1.trailingAnchor.constraint(equalTo: shortcutsCardContent.trailingAnchor)
-        ])
+        // Action shortcuts in a grid
+        let actionsGrid = createActionsShortcutsGrid()
+        stackView.addArrangedSubview(actionsGrid)
         
-        // Pin/Unpin shortcuts - grouped horizontally for better visual balance
-        let pinUnpinGroup = NSStackView()
-        pinUnpinGroup.orientation = .horizontal
-        pinUnpinGroup.spacing = 32
-        pinUnpinGroup.alignment = .top
-        pinUnpinGroup.distribution = .fillEqually
-        pinUnpinGroup.translatesAutoresizingMaskIntoConstraints = false
+        addSeparator()
         
-        let pinShortcutComboBox = NSComboBox()
-        pinShortcutComboBox.completes = false
-        pinShortcutComboBox.isEditable = false
-        pinShortcutComboBox.addItems(withObjectValues: ["P", "⌘ P", "⌘ ⇧ P", "⌘ ⌥ P", "⌃ P", "⌃ ⇧ P"])
-        pinShortcutComboBox.stringValue = UserDefaults.standard.pinShortcut
+        // 3. General Section
+        addSectionTitle("General")
         
-        let unpinShortcutComboBox = NSComboBox()
-        unpinShortcutComboBox.completes = false
-        unpinShortcutComboBox.isEditable = false
-        unpinShortcutComboBox.addItems(withObjectValues: ["U", "P", "⌘ P", "⌘ ⌥ P", "⌘ ⇧ P", "⌃ P", "⌃ ⇧ P"])
-        unpinShortcutComboBox.stringValue = UserDefaults.standard.unpinShortcut
+        // Launch at Login Toggle
+        launchAtLoginToggle.target = self
+        launchAtLoginToggle.action = #selector(toggleLaunchAtLogin)
+        launchAtLoginToggle.state = getLaunchAtLoginState() ? .on : .off
         
-        // Pin shortcut row
-        let pinRow = createShortcutRow(
-            label: "Pin Item",
-            icon: "pin",
-            comboBox: pinShortcutComboBox,
-            options: ["P", "⌘ P", "⌘ ⇧ P", "⌘ ⌥ P", "⌃ P", "⌃ ⇧ P"],
-            defaultValue: UserDefaults.standard.pinShortcut,
-            isCompact: true
+        let launchAtLoginRow = createToggleRow(
+            label: "Launch at login",
+            toggle: launchAtLoginToggle,
+            helpText: "Automatically start when you log in"
         )
-        pinShortcutComboBox.setAccessibilityRole(.popUpButton)
-        pinShortcutComboBox.setAccessibilityLabel("Keyboard shortcut to pin items")
-        pinUnpinGroup.addArrangedSubview(pinRow)
+        stackView.addArrangedSubview(launchAtLoginRow)
         
-        // Unpin shortcut row
-        let unpinRow = createShortcutRow(
-            label: "Unpin Item",
-            icon: "pin.slash",
-            comboBox: unpinShortcutComboBox,
-            options: ["U", "P", "⌘ P", "⌘ ⌥ P", "⌘ ⇧ P", "⌃ P", "⌃ ⇧ P"],
-            defaultValue: UserDefaults.standard.unpinShortcut,
-            isCompact: true
+        // Close on Copy Toggle
+        closeOnCopyToggle.target = self
+        closeOnCopyToggle.action = #selector(toggleCloseOnCopy)
+        closeOnCopyToggle.state = UserDefaults.standard.closeAppOnCopy ? .on : .off
+        
+        let closeOnCopyRow = createToggleRow(
+            label: "Close on copy",
+            toggle: closeOnCopyToggle,
+            helpText: "Close window after copying an item"
         )
-        unpinShortcutComboBox.setAccessibilityRole(.popUpButton)
-        unpinShortcutComboBox.setAccessibilityLabel("Keyboard shortcut to unpin items")
-        pinUnpinGroup.addArrangedSubview(unpinRow)
+        stackView.addArrangedSubview(closeOnCopyRow)
         
-        shortcutsCardContent.addArrangedSubview(pinUnpinGroup)
+        // Disable Haptic Feedback Toggle
+        disableHapticFeedbackToggle.target = self
+        disableHapticFeedbackToggle.action = #selector(toggleHapticFeedback)
+        disableHapticFeedbackToggle.state = UserDefaults.standard.disableHapticFeedback ? .on : .off
         
-        // Store references to combo boxes
-        let pinKey = UnsafeRawPointer(bitPattern: "pinShortcutComboBox".hashValue)!
-        objc_setAssociatedObject(self, pinKey, pinShortcutComboBox, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-        let unpinKey = UnsafeRawPointer(bitPattern: "unpinShortcutComboBox".hashValue)!
-        objc_setAssociatedObject(self, unpinKey, unpinShortcutComboBox, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        let hapticRow = createToggleRow(
+            label: "Disable haptic feedback",
+            toggle: disableHapticFeedbackToggle,
+            helpText: "Turn off trackpad vibrations"
+        )
+        stackView.addArrangedSubview(hapticRow)
         
-        stackView.addArrangedSubview(shortcutsCard)
+        addSeparator()
         
-        // General section
-        let generalTitle = createSectionTitle("General")
-        stackView.addArrangedSubview(generalTitle)
-        generalTitle.setAccessibilityRole(.staticText)
-        generalTitle.setAccessibilityLabel("General section")
+        // 4. Image Quality Section
+        addSectionTitle("Image Quality")
         
-        launchAtLoginCheckbox.target = self
-        launchAtLoginCheckbox.action = #selector(toggleLaunchAtLogin)
-        launchAtLoginCheckbox.state = getLaunchAtLoginState() ? .on : .off
-        launchAtLoginCheckbox.font = .systemFont(ofSize: 14)
-        stackView.addArrangedSubview(launchAtLoginCheckbox)
-        
-        launchAtLoginCheckbox.setAccessibilityRole(.checkBox)
-        launchAtLoginCheckbox.setAccessibilityLabel("Launch at login")
-        launchAtLoginCheckbox.setAccessibilityHelp("Automatically start Clipboard when you log in")
-        
-        closeOnCopyCheckbox.target = self
-        closeOnCopyCheckbox.action = #selector(toggleCloseOnCopy)
-        closeOnCopyCheckbox.state = UserDefaults.standard.closeAppOnCopy ? .on : .off
-        closeOnCopyCheckbox.font = .systemFont(ofSize: 14)
-        stackView.addArrangedSubview(closeOnCopyCheckbox)
-        
-        closeOnCopyCheckbox.setAccessibilityRole(.checkBox)
-        closeOnCopyCheckbox.setAccessibilityLabel("Close app on copy")
-        closeOnCopyCheckbox.setAccessibilityHelp("Automatically close the clipboard window after copying an item")
-        
-        // Image Quality section (updated)
-        let imageQualityTitle = createSectionTitle("Image Quality")
-        stackView.addArrangedSubview(imageQualityTitle)
-        imageQualityTitle.setAccessibilityRole(.staticText)
-        imageQualityTitle.setAccessibilityLabel("Image Quality section")
-        
-        // Image size container with better styling
         let imageSizeContainer = NSStackView()
-        imageSizeContainer.orientation = .vertical
-        imageSizeContainer.spacing = 8
-        imageSizeContainer.alignment = .leading
+        imageSizeContainer.orientation = .horizontal
+        imageSizeContainer.spacing = AppDesign.Spacing.md
+        imageSizeContainer.alignment = .centerY
         
-        let imageLabelContainer = NSStackView()
-        imageLabelContainer.orientation = .horizontal
-        imageLabelContainer.spacing = 8
-        imageLabelContainer.alignment = .centerY
+        let imageLabel = NSTextField(labelWithString: "Max image size:")
+        imageLabel.font = .systemFont(ofSize: AppDesign.Font.body)
+        imageLabel.textColor = .labelColor
+        imageSizeContainer.addArrangedSubview(imageLabel)
         
-        let imageDesc = NSTextField(labelWithString: "Maximum image size:")
-        imageDesc.font = .systemFont(ofSize: 14)
-        imageLabelContainer.addArrangedSubview(imageDesc)
-        
-        maxImageSizeLabel.font = .systemFont(ofSize: 14, weight: .semibold)
-        maxImageSizeLabel.textColor = .controlAccentColor
-        imageLabelContainer.addArrangedSubview(maxImageSizeLabel)
-        
-        imageSizeContainer.addArrangedSubview(imageLabelContainer)
-        
-        maxImageSizeSlider.minValue = 1200
-        maxImageSizeSlider.maxValue = 8000
-        maxImageSizeSlider.integerValue = UserDefaults.standard.maxImageSize
+        let currentSize = UserDefaults.standard.maxImageSize
+        maxImageSizeSlider.minValue = 100
+        maxImageSizeSlider.maxValue = 2000
+        maxImageSizeSlider.doubleValue = Double(currentSize)
         maxImageSizeSlider.target = self
-        maxImageSizeSlider.action = #selector(maxImageSizeChanged(_:))
-        maxImageSizeSlider.translatesAutoresizingMaskIntoConstraints = false
-        maxImageSizeSlider.widthAnchor.constraint(equalToConstant: 320).isActive = true
-        updateMaxImageSizeLabel()
+        maxImageSizeSlider.action = #selector(imageSizeChanged)
+        maxImageSizeSlider.widthAnchor.constraint(equalToConstant: 200).isActive = true
         imageSizeContainer.addArrangedSubview(maxImageSizeSlider)
         
-        let imageSizeHelp = NSTextField(wrappingLabelWithString: "Images larger than this dimension will be resized to save storage space. The app remains fast with virtual scrolling, so you can keep higher quality images.")
-        imageSizeHelp.font = .systemFont(ofSize: 12)
-        imageSizeHelp.textColor = .secondaryLabelColor
-        imageSizeHelp.preferredMaxLayoutWidth = 400
-        imageSizeContainer.addArrangedSubview(imageSizeHelp)
+        maxImageSizeLabel.stringValue = "\(currentSize) px"
+        maxImageSizeLabel.font = .monospacedSystemFont(ofSize: AppDesign.Font.footnote, weight: .regular)
+        maxImageSizeLabel.textColor = .secondaryLabelColor
+        maxImageSizeLabel.widthAnchor.constraint(equalToConstant: 60).isActive = true
+        imageSizeContainer.addArrangedSubview(maxImageSizeLabel)
         
         stackView.addArrangedSubview(imageSizeContainer)
-        
-        // Feedback Options Section
-        let feedbackOptionsTitle = createSectionTitle("Feedback Options")
-        stackView.addArrangedSubview(feedbackOptionsTitle)
-        feedbackOptionsTitle.setAccessibilityRole(.staticText)
-        feedbackOptionsTitle.setAccessibilityLabel("Feedback Options section")
-        
-        disableHapticFeedbackCheckbox.state = UserDefaults.standard.disableHapticFeedback ? .on : .off
-        disableHapticFeedbackCheckbox.target = self
-        disableHapticFeedbackCheckbox.action = #selector(disableHapticFeedbackChanged(_:))
-        disableHapticFeedbackCheckbox.font = .systemFont(ofSize: 14)
-        stackView.addArrangedSubview(disableHapticFeedbackCheckbox)
-        
-        disableHapticFeedbackCheckbox.setAccessibilityRole(.checkBox)
-        disableHapticFeedbackCheckbox.setAccessibilityLabel("Disable haptic feedback")
-        disableHapticFeedbackCheckbox.setAccessibilityHelp("When enabled, disables haptic feedback when navigating clipboard history")
-        
-        let feedbackHelp = NSTextField(wrappingLabelWithString: "Disables the subtle click sound when navigating through items with arrow keys")
-        feedbackHelp.font = .systemFont(ofSize: 12)
-        feedbackHelp.textColor = .secondaryLabelColor
-        feedbackHelp.preferredMaxLayoutWidth = 400
-        stackView.addArrangedSubview(feedbackHelp)
+
     }
     
-    private func createSectionTitle(_ title: String) -> NSTextField {
-        let titleField = NSTextField(labelWithString: title)
-        titleField.font = .systemFont(ofSize: 17, weight: .semibold)
-        titleField.textColor = .labelColor
-        return titleField
+    // MARK: - Helper Methods
+    
+    private func addSectionTitle(_ title: String) {
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: AppDesign.Font.body, weight: .semibold)
+        label.textColor = .labelColor
+        stackView.addArrangedSubview(label)
     }
     
-    // Create a beautifully styled shortcut row with icon and dropdown
-    private func createShortcutRow(
-        label: String,
-        icon: String,
-        comboBox: NSComboBox,
-        options: [String],
-        defaultValue: String,
-        isCompact: Bool = false
-    ) -> NSView {
+    private func addSeparator() {
+        let separator = NSBox()
+        separator.boxType = .separator
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        stackView.addArrangedSubview(separator)
+        separator.widthAnchor.constraint(equalTo: stackView.widthAnchor, constant: -AppDesign.Spacing.section).isActive = true
+    }
+    
+    private func createActionsShortcutsGrid() -> NSView {
         let container = NSStackView()
-        container.orientation = .vertical
-        container.spacing = isCompact ? 8 : 10
-        container.alignment = .leading
+        container.orientation = .horizontal
+        container.spacing = AppDesign.Spacing.md
+        container.distribution = .fillEqually
+
+        // Pin shortcut
+        let pinComboBox = NSComboBox()
+        pinComboBox.completes = false
+        pinComboBox.isEditable = false
+        pinComboBox.addItems(withObjectValues: ["P", "⌘ P", "⌘ ⇧ P"])
+        pinComboBox.stringValue = UserDefaults.standard.pinShortcut
         
-        // Label and icon row
-        let headerRow = NSStackView()
-        headerRow.orientation = .horizontal
-        headerRow.spacing = 8
-        headerRow.alignment = .centerY
+        let pinRow = createCompactShortcutRow(
+            label: "Pin",
+            comboBox: pinComboBox
+        )
+        container.addArrangedSubview(pinRow)
+        self.pinComboBox = pinComboBox
         
-        // Icon
-        if let iconImage = NSImage(systemSymbolName: icon, accessibilityDescription: label) {
-            let iconView = NSImageView(image: iconImage)
-            iconView.contentTintColor = .controlAccentColor
-            iconView.imageScaling = .scaleProportionallyUpOrDown
-            iconView.translatesAutoresizingMaskIntoConstraints = false
-            iconView.widthAnchor.constraint(equalToConstant: 16).isActive = true
-            iconView.heightAnchor.constraint(equalToConstant: 16).isActive = true
-            headerRow.addArrangedSubview(iconView)
-        }
+        // Unpin shortcut
+        let unpinComboBox = NSComboBox()
+        unpinComboBox.completes = false
+        unpinComboBox.isEditable = false
+        unpinComboBox.addItems(withObjectValues: ["U", "P", "⌘ P", "⌘ ⇧ P"])
+        unpinComboBox.stringValue = UserDefaults.standard.unpinShortcut
         
-        // Label
-        let labelField = NSTextField(labelWithString: label)
-        labelField.font = .systemFont(ofSize: isCompact ? 13 : 14, weight: .medium)
-        labelField.textColor = .labelColor
-        headerRow.addArrangedSubview(labelField)
+        let unpinRow = createCompactShortcutRow(
+            label: "Unpin",
+            comboBox: unpinComboBox
+        )
+        container.addArrangedSubview(unpinRow)
+        self.unpinComboBox = unpinComboBox
         
-        container.addArrangedSubview(headerRow)
+        // Edit shortcut
+        let editComboBox = NSComboBox()
+        editComboBox.completes = false
+        editComboBox.isEditable = false
+        editComboBox.addItems(withObjectValues: ["E", "⌘ E", "⌘ ⇧ E"])
+        editComboBox.stringValue = UserDefaults.standard.editShortcut
         
-        // Enhanced dropdown styling with modern Apple design
-        comboBox.completes = false
-        comboBox.isEditable = false
-        comboBox.removeAllItems()
-        comboBox.addItems(withObjectValues: options)
-        comboBox.stringValue = defaultValue
-        comboBox.font = .systemFont(ofSize: 13, weight: .medium)
-        comboBox.translatesAutoresizingMaskIntoConstraints = false
-        
-        // Modern styling - use system styling with subtle enhancements
-        if #available(macOS 11.0, *) {
-            comboBox.controlSize = .regular
-        }
-        
-        // Clean, modern appearance
-        comboBox.focusRingType = .none
-        comboBox.widthAnchor.constraint(equalToConstant: isCompact ? 140 : 180).isActive = true
-        comboBox.heightAnchor.constraint(equalToConstant: 26).isActive = true // Consistent height
-        
-        container.addArrangedSubview(comboBox)
+        let editRow = createCompactShortcutRow(
+            label: "Edit",
+            comboBox: editComboBox
+        )
+        container.addArrangedSubview(editRow)
+        self.editComboBox = editComboBox
         
         return container
     }
+    
+    private func createCompactShortcutRow(label: String, comboBox: NSComboBox) -> NSView {
+        let container = NSStackView()
+        container.orientation = .vertical
+        container.spacing = AppDesign.Spacing.xs
+        container.alignment = .leading
 
-    @objc private func saveShortcut() {
-        let shortcut = shortcutComboBox.stringValue
-        guard !shortcut.isEmpty else {
-            Logger.log("Attempted to save empty shortcut", level: .error, category: Logger.ui)
-            showError(message: "Please select a keyboard shortcut.")
-            return
-        }
+        let labelField = NSTextField(labelWithString: label)
+        labelField.font = .systemFont(ofSize: AppDesign.Font.caption)
+        labelField.textColor = .secondaryLabelColor
+        container.addArrangedSubview(labelField)
+        
+        comboBox.font = .systemFont(ofSize: AppDesign.Font.footnote)
+        container.addArrangedSubview(comboBox)
 
-        Logger.log("Saving new shortcut: \(shortcut)", category: Logger.ui)
-        UserDefaults.standard.appShortcut = shortcut
-        NotificationCenter.default.post(name: .shortcutUpdated, object: shortcut)
-        
-        // Save pin/unpin shortcuts
-        let pinKey = UnsafeRawPointer(bitPattern: "pinShortcutComboBox".hashValue)!
-        if let pinComboBox = objc_getAssociatedObject(self, pinKey) as? NSComboBox {
-            UserDefaults.standard.pinShortcut = pinComboBox.stringValue
-            Logger.log("Saving pin shortcut: \(pinComboBox.stringValue)", category: Logger.ui)
-        }
-        
-        let unpinKey = UnsafeRawPointer(bitPattern: "unpinShortcutComboBox".hashValue)!
-        if let unpinComboBox = objc_getAssociatedObject(self, unpinKey) as? NSComboBox {
-            UserDefaults.standard.unpinShortcut = unpinComboBox.stringValue
-            Logger.log("Saving unpin shortcut: \(unpinComboBox.stringValue)", category: Logger.ui)
-        }
-        
-        // Close the settings window
-        view.window?.close()
+        return container
     }
 
-    private func showError(message: String) {
-        Logger.log("Showing error: \(message)", level: .error, category: Logger.ui)
+    private func createAppShortcutRow(label: String, comboBox: NSComboBox, defaultValue: String) -> NSView {
+        let container = NSStackView()
+        container.orientation = .horizontal
+        container.spacing = AppDesign.Spacing.md
+        container.alignment = .centerY
+
+        let labelField = NSTextField(labelWithString: label)
+        labelField.font = .systemFont(ofSize: AppDesign.Font.body)
+        labelField.textColor = .labelColor
+        labelField.widthAnchor.constraint(equalToConstant: 100).isActive = true
+        container.addArrangedSubview(labelField)
+        
+        comboBox.completes = false
+        comboBox.isEditable = true
+        // Clear existing items before adding new ones (important when setupUI is called multiple times)
+        comboBox.removeAllItems()
+        comboBox.addItems(withObjectValues: KeyboardShortcut.presetShortcuts)
+        
+        // Set the selected value (use selectItem to ensure it's properly selected)
+        if let index = KeyboardShortcut.presetShortcuts.firstIndex(of: defaultValue) {
+            comboBox.selectItem(at: index)
+        }
+        comboBox.stringValue = defaultValue
+        
+        comboBox.font = .systemFont(ofSize: AppDesign.Font.body)
+        comboBox.widthAnchor.constraint(equalToConstant: 120).isActive = true
+        container.addArrangedSubview(comboBox)
+
+        recordShortcutButton.title = isRecordingShortcut ? "Press keys..." : "Record Shortcut"
+        recordShortcutButton.bezelStyle = .rounded
+        recordShortcutButton.target = self
+        recordShortcutButton.action = #selector(toggleShortcutRecording)
+        container.addArrangedSubview(recordShortcutButton)
+        
+        Logger.log("ComboBox set to: \(comboBox.stringValue)", category: Logger.ui)
+        
+        return container
+    }
+    
+    private func createToggleRow(label: String, toggle: NSSwitch, helpText: String) -> NSView {
+        let container = NSStackView()
+        container.orientation = .vertical
+        container.spacing = AppDesign.Spacing.xxs
+        container.alignment = .leading
+
+        let topRow = NSStackView()
+        topRow.orientation = .horizontal
+        topRow.spacing = AppDesign.Spacing.md
+        topRow.alignment = .centerY
+        
+        let labelField = NSTextField(labelWithString: label)
+        labelField.font = .systemFont(ofSize: AppDesign.Font.body)
+        labelField.textColor = .labelColor
+        topRow.addArrangedSubview(labelField)
+        
+        topRow.addArrangedSubview(toggle)
+        
+        container.addArrangedSubview(topRow)
+        
+        let helpLabel = NSTextField(labelWithString: helpText)
+        helpLabel.font = .systemFont(ofSize: AppDesign.Font.caption)
+        helpLabel.textColor = .tertiaryLabelColor
+        container.addArrangedSubview(helpLabel)
+
+        return container
+    }
+
+    private func createTrialStatusRow() -> NSView {
+        let container = NSStackView()
+        container.orientation = .vertical
+        container.spacing = AppDesign.Spacing.md
+        container.alignment = .leading
+
+        let status = TrialManager.shared.getTrialStatus()
+        
+        switch status {
+        case .active(let daysRemaining):
+            let statusLabel = NSTextField(labelWithString: "Trial: \(daysRemaining) days remaining")
+            statusLabel.font = .systemFont(ofSize: AppDesign.Font.body)
+            statusLabel.textColor = .labelColor
+            container.addArrangedSubview(statusLabel)
+            
+            let purchaseButton = NSButton()
+            purchaseButton.title = "Purchase Now (€6)"
+            purchaseButton.bezelStyle = .rounded
+            purchaseButton.target = self
+            purchaseButton.action = #selector(showPurchaseWindow)
+            container.addArrangedSubview(purchaseButton)
+            
+        case .gracePeriod(let daysRemaining):
+            let warningLabel = NSTextField(labelWithString: "⚠️ Grace period: \(daysRemaining) days left")
+            warningLabel.font = .systemFont(ofSize: AppDesign.Font.body)
+            warningLabel.textColor = .systemOrange
+            container.addArrangedSubview(warningLabel)
+            
+            let purchaseButton = NSButton()
+            purchaseButton.title = "Purchase Now (€6)"
+            purchaseButton.bezelStyle = .rounded
+            purchaseButton.target = self
+            purchaseButton.action = #selector(showPurchaseWindow)
+            purchaseButton.contentTintColor = .systemOrange
+            container.addArrangedSubview(purchaseButton)
+            
+        case .expired:
+            let expiredLabel = NSTextField(labelWithString: "❌ Trial expired")
+            expiredLabel.font = .systemFont(ofSize: AppDesign.Font.body)
+            expiredLabel.textColor = .systemRed
+            container.addArrangedSubview(expiredLabel)
+            
+            let purchaseButton = NSButton()
+            purchaseButton.title = "Purchase Now (€6)"
+            purchaseButton.bezelStyle = .rounded
+            purchaseButton.target = self
+            purchaseButton.action = #selector(showPurchaseWindow)
+            purchaseButton.contentTintColor = .systemRed
+            container.addArrangedSubview(purchaseButton)
+            
+        case .purchased:
+            let thanksLabel = NSTextField(labelWithString: "✓ Lifetime Access")
+            thanksLabel.font = .systemFont(ofSize: AppDesign.Font.body, weight: .medium)
+            thanksLabel.textColor = .systemGreen
+            container.addArrangedSubview(thanksLabel)
+            
+            let thankYou = NSTextField(labelWithString: "Thank you for your support!")
+            thankYou.font = .systemFont(ofSize: AppDesign.Font.caption)
+            thankYou.textColor = .secondaryLabelColor
+            container.addArrangedSubview(thankYou)
+        }
+        
+        return container
+    }
+    
+    @objc private func showPurchaseWindow() {
+        if let appDelegate = NSApp.delegate as? AppDelegate {
+            appDelegate.showPaywall()
+        }
+    }
+    
+    #if DEBUG
+    private func createDebugControlsRow() -> NSView {
+        let container = NSStackView()
+        container.orientation = .vertical
+        container.spacing = AppDesign.Spacing.sm
+        container.alignment = .leading
+
+        let infoLabel = NSTextField(labelWithString: "Debug Mode Only")
+        infoLabel.font = .systemFont(ofSize: 10)
+        infoLabel.textColor = .tertiaryLabelColor
+        container.addArrangedSubview(infoLabel)
+        
+        // Button row
+        let buttonRow = NSStackView()
+        buttonRow.orientation = .horizontal
+        buttonRow.spacing = AppDesign.Spacing.sm
+        buttonRow.alignment = .centerY
+        
+        let resetButton = NSButton()
+        resetButton.title = "Reset Trial"
+        resetButton.bezelStyle = .rounded
+        resetButton.controlSize = .small
+        resetButton.target = self
+        resetButton.action = #selector(debugResetTrial)
+        buttonRow.addArrangedSubview(resetButton)
+        
+        let expireButton = NSButton()
+        expireButton.title = "Expire Trial"
+        expireButton.bezelStyle = .rounded
+        expireButton.controlSize = .small
+        expireButton.target = self
+        expireButton.action = #selector(debugExpireTrial)
+        buttonRow.addArrangedSubview(expireButton)
+        
+        let clearButton = NSButton()
+        clearButton.title = "Clear Data"
+        clearButton.bezelStyle = .rounded
+        clearButton.controlSize = .small
+        clearButton.target = self
+        clearButton.action = #selector(debugClearData)
+        buttonRow.addArrangedSubview(clearButton)
+        
+        let stateButton = NSButton()
+        stateButton.title = "Show State"
+        stateButton.bezelStyle = .rounded
+        stateButton.controlSize = .small
+        stateButton.target = self
+        stateButton.action = #selector(debugShowState)
+        buttonRow.addArrangedSubview(stateButton)
+        
+        let delCollButton = NSButton()
+        delCollButton.title = "Del Collections"
+        delCollButton.bezelStyle = .rounded
+        delCollButton.controlSize = .small
+        delCollButton.target = self
+        delCollButton.action = #selector(debugDeleteCollections)
+        buttonRow.addArrangedSubview(delCollButton)
+        
+        container.addArrangedSubview(buttonRow)
+        
+        let helpLabel = NSTextField(wrappingLabelWithString: "Tip: After clearing data, quit (Cmd+Q) and restart the app")
+        helpLabel.font = .systemFont(ofSize: 10)
+        helpLabel.textColor = .tertiaryLabelColor
+        helpLabel.maximumNumberOfLines = 2
+        helpLabel.widthAnchor.constraint(equalToConstant: 450).isActive = true
+        container.addArrangedSubview(helpLabel)
+        
+        return container
+    }
+    
+    @objc private func debugResetTrial() {
+        TrialManager.shared.resetTrial()
+        TrialManager.shared.debugOverrideTrialExpired = nil
+        TrialManager.shared.debugBypassPaywall = nil
+        TrialManager.shared.debugSimulatePurchase = nil
+        
         let alert = NSAlert()
-        alert.messageText = "Error"
-        alert.informativeText = message
+        alert.messageText = "✅ Trial Reset"
+        alert.informativeText = "Trial reset to 7 days. App will work normally."
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+        
+        setupUI()
+    }
+    
+    @objc private func debugExpireTrial() {
+        UserDefaults.standard.set(false, forKey: "has_verified_purchase")
+        TrialManager.shared.debugSimulatePurchase = false
+        TrialManager.shared.debugOverrideTrialExpired = true
+        
+        let alert = NSAlert()
+        alert.messageText = "⏰ Trial Expired"
+        alert.informativeText = "Trial expired. Close this and press Cmd+Shift+V to see the paywall."
         alert.alertStyle = .warning
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+        
+        setupUI()
+    }
+    
+    @objc private func debugClearData() {
+        TrialManager.shared.clearAllData()
+        TrialManager.shared.debugOverrideTrialExpired = nil
+        TrialManager.shared.debugBypassPaywall = nil
+        TrialManager.shared.debugSimulatePurchase = nil
+        
+        Task {
+            await clearStoreKitTestTransactions()
+        }
+        
+        let alert = NSAlert()
+        alert.messageText = "🧹 All Data Cleared"
+        alert.informativeText = "All data cleared. Quit (Cmd+Q) and restart the app for a fresh start."
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+        
+        setupUI()
+    }
+    
+    @objc private func debugShowState() {
+        let hasPurchase = UserDefaults.standard.bool(forKey: "has_verified_purchase")
+        let firstLaunchTimestamp = UserDefaults.standard.object(forKey: "trial_first_launch_date") as? TimeInterval
+        let firstLaunch = firstLaunchTimestamp != nil ? Date(timeIntervalSince1970: firstLaunchTimestamp!) : nil
+        let debugExpired = TrialManager.shared.debugOverrideTrialExpired
+        let debugBypass = TrialManager.shared.debugBypassPaywall
+        let debugSimulate = TrialManager.shared.debugSimulatePurchase
+        let trialStatus = TrialManager.shared.getTrialStatus()
+        
+        let info = """
+        has_verified_purchase: \(hasPurchase)
+        firstLaunchDate: \(firstLaunch?.description ?? "nil")
+        
+        Debug Flags:
+        - debugExpired: \(debugExpired?.description ?? "nil")
+        - debugBypass: \(debugBypass?.description ?? "nil")
+        - debugSimulate: \(debugSimulate?.description ?? "nil")
+        
+        Status: \(trialStatus)
+        Show Paywall: \(TrialManager.shared.shouldShowPaywall())
+        """
+        
+        let alert = NSAlert()
+        alert.messageText = "🔍 Debug State"
+        alert.informativeText = info
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "OK")
         alert.runModal()
     }
     
-    @objc private func toggleLaunchAtLogin() {
-        let shouldLaunch = launchAtLoginCheckbox.state == .on
+    @objc private func debugDeleteCollections() {
+        guard let appDelegate = NSApp.delegate as? AppDelegate,
+              let manager = appDelegate.clipboardManager else { return }
         
-        if #available(macOS 13.0, *) {
-            do {
-                if shouldLaunch {
-                    try SMAppService.mainApp.register()
-                    Logger.log("Registered app for launch at login", category: Logger.ui)
-                } else {
-                    try SMAppService.mainApp.unregister()
-                    Logger.log("Unregistered app from launch at login", category: Logger.ui)
-                }
-                UserDefaults.standard.set(shouldLaunch, forKey: "LaunchAtLogin")
-            } catch {
-                Logger.logError(error, message: "Failed to toggle launch at login", category: Logger.ui)
-                showError(message: "Failed to change launch at login setting: \(error.localizedDescription)")
-                // Revert checkbox state
-                launchAtLoginCheckbox.state = shouldLaunch ? .off : .on
+        let collections = manager.getCollections()
+        let custom = collections.filter { $0.id != "pinned" }
+        
+        for collection in custom {
+            manager.deleteCollection(id: collection.id)
+        }
+        
+        let alert = NSAlert()
+        alert.messageText = "Collections Deleted"
+        alert.informativeText = "Deleted \(custom.count) custom collection(s). Only 'Pinned' remains."
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+    
+    private func clearStoreKitTestTransactions() async {
+        Logger.log("Clearing StoreKit test transactions...", category: Logger.general)
+        
+        for await result in Transaction.currentEntitlements {
+            if case .verified(let transaction) = result {
+                Logger.log("Finishing test transaction: \(transaction.productID)", category: Logger.general)
+                await transaction.finish()
             }
-        } else {
-            // Fallback for older macOS versions
-            UserDefaults.standard.set(shouldLaunch, forKey: "LaunchAtLogin")
-            Logger.log("Saved launch at login preference (legacy)", category: Logger.ui)
         }
+        
+        for await result in Transaction.all {
+            if case .verified(let transaction) = result {
+                Logger.log("Finishing historical transaction: \(transaction.productID)", category: Logger.general)
+                await transaction.finish()
+            }
+        }
+        
+        Logger.log("All test transactions cleared", category: Logger.general)
+    }
+    #endif
+    
+    // MARK: - Actions
+    
+    @objc private func saveShortcut() {
+        let endTimer = Logger.startTiming("Save Preferences", category: Logger.preferences)
+        let newShortcut = shortcutComboBox.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        Logger.log("Saving new app shortcut: \(newShortcut)", category: Logger.ui)
+
+        guard KeyboardShortcut.parseHotKey(from: newShortcut) != nil else {
+            let alert = NSAlert()
+            alert.messageText = "Invalid Shortcut"
+            alert.informativeText = "Please use at least one modifier key (⌘, ⌃, ⌥, ⇧) and a supported key such as A-Z, 0-9, arrows, Space, Return, or F1-F12."
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+            endTimer()
+            return
+        }
+        
+        UserDefaults.standard.appShortcut = newShortcut
+        
+        if let pinComboBox {
+            UserDefaults.standard.pinShortcut = pinComboBox.stringValue
+        }
+        if let unpinComboBox {
+            UserDefaults.standard.unpinShortcut = unpinComboBox.stringValue
+        }
+        if let editComboBox {
+            UserDefaults.standard.editShortcut = editComboBox.stringValue
+        }
+        
+        // Verify it was saved
+        let savedShortcut = UserDefaults.standard.appShortcut
+        Logger.log("Verified saved shortcut from UserDefaults: \(savedShortcut)", category: Logger.ui)
+        
+        Logger.log("Preferences saved, calling reregisterHotKey", category: Logger.ui)
+        
+        // Re-register the hotkey with the new shortcut
+        if let appDelegate = NSApp.delegate as? AppDelegate {
+            appDelegate.reregisterHotKey()
+        } else {
+            Logger.log("Failed to get AppDelegate reference", level: .error, category: Logger.ui)
+        }
+
+        stopShortcutRecording()
+        
+        // Close the preferences window
+        view.window?.close()
+        endTimer()
     }
     
-    private func getLaunchAtLoginState() -> Bool {
-        if #available(macOS 13.0, *) {
-            return SMAppService.mainApp.status == .enabled
+    @objc private func cancelSettings() {
+        Logger.log("Preferences cancelled", category: Logger.ui)
+        stopShortcutRecording()
+        
+        // Close the preferences window without saving
+        view.window?.close()
+    }
+
+    @objc private func toggleShortcutRecording() {
+        if isRecordingShortcut {
+            stopShortcutRecording()
         } else {
-            return UserDefaults.standard.bool(forKey: "LaunchAtLogin")
+            startShortcutRecording()
         }
     }
+
+    private func startShortcutRecording() {
+        stopShortcutRecording()
+        isRecordingShortcut = true
+        recordShortcutButton.title = "Press keys..."
+
+        shortcutKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self = self else { return event }
+
+            if let formattedShortcut = KeyboardShortcut.formatShortcut(from: event) {
+                self.shortcutComboBox.stringValue = formattedShortcut
+                Logger.log("Recorded shortcut: \(formattedShortcut)", category: Logger.ui)
+            } else {
+                NSSound.beep()
+            }
+
+            self.stopShortcutRecording()
+            return nil
+        }
+    }
+
+    private func stopShortcutRecording() {
+        isRecordingShortcut = false
+        recordShortcutButton.title = "Record Shortcut"
+
+        if let monitor = shortcutKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            shortcutKeyMonitor = nil
+        }
+    }
+
+    deinit {
+        stopShortcutRecording()
+    }
     
-    @objc private func maxImageSizeChanged(_ sender: NSSlider) {
-        let value = sender.integerValue
-        UserDefaults.standard.maxImageSize = value
-        updateMaxImageSizeLabel()
-        Logger.log("Max image size updated to: \(value)px", category: Logger.ui)
+    @objc private func toggleLaunchAtLogin() {
+        let enabled = launchAtLoginToggle.state == .on
+        setLaunchAtLogin(enabled: enabled)
     }
     
     @objc private func toggleCloseOnCopy() {
-        let isEnabled = closeOnCopyCheckbox.state == .on
-        UserDefaults.standard.closeAppOnCopy = isEnabled
-        UserDefaults.standard.synchronize() // Force immediate write
-        Logger.log("Close app on copy: \(isEnabled)", category: Logger.ui)
+        let enabled = closeOnCopyToggle.state == .on
+        UserDefaults.standard.closeAppOnCopy = enabled
+        Logger.log("Close on copy \(enabled ? "enabled" : "disabled")", category: Logger.ui)
     }
     
-    @objc private func disableHapticFeedbackChanged(_ sender: NSButton) {
-        let isDisabled = sender.state == .on
-        UserDefaults.standard.disableHapticFeedback = isDisabled
-        UserDefaults.standard.synchronize() // Force immediate write
-        Logger.log("Haptic feedback disabled: \(isDisabled)", category: Logger.ui)
+    @objc private func toggleHapticFeedback() {
+        let disabled = disableHapticFeedbackToggle.state == .on
+        UserDefaults.standard.disableHapticFeedback = disabled
+        Logger.log("Haptic feedback \(disabled ? "disabled" : "enabled")", category: Logger.ui)
     }
     
-    private func updateMaxImageSizeLabel() {
-        let value = maxImageSizeSlider.integerValue
-        maxImageSizeLabel.stringValue = "\(value)px"
+    @objc private func imageSizeChanged() {
+        let size = Int(maxImageSizeSlider.doubleValue)
+        maxImageSizeLabel.stringValue = "\(size) px"
+        UserDefaults.standard.maxImageSize = size
+    }
+
+    
+    private func getLaunchAtLoginState() -> Bool {
+        if let cachedStatus = Self.launchAtLoginStatusCache {
+            return cachedStatus
+        }
+
+        var resolvedState = UserDefaults.standard.launchAtLoginEnabled
+
+        // Query system status once per app session, then cache and persist.
+        if #available(macOS 13.0, *), !Self.didAttemptLaunchAtLoginStatusSync {
+            Self.didAttemptLaunchAtLoginStatusSync = true
+            let systemStatus = SMAppService.mainApp.status
+            resolvedState = (systemStatus == .enabled)
+            UserDefaults.standard.launchAtLoginEnabled = resolvedState
+        }
+
+        Self.launchAtLoginStatusCache = resolvedState
+        return resolvedState
+    }
+    
+    private func setLaunchAtLogin(enabled: Bool) {
+        if #available(macOS 13.0, *) {
+            do {
+                if enabled {
+                    if SMAppService.mainApp.status == .enabled {
+                        Logger.log("Launch at login already enabled", category: Logger.ui)
+                    } else {
+                        try SMAppService.mainApp.register()
+                        Logger.log("Launch at login enabled", category: Logger.ui)
+                    }
+                } else {
+                    try SMAppService.mainApp.unregister()
+                    Logger.log("Launch at login disabled", category: Logger.ui)
+                }
+                UserDefaults.standard.launchAtLoginEnabled = enabled
+                Self.launchAtLoginStatusCache = enabled
+                Self.didAttemptLaunchAtLoginStatusSync = true
+            } catch {
+                Logger.logError(error, message: "Failed to toggle launch at login", category: Logger.ui)
+                // Revert toggle to last known persisted state on failure.
+                launchAtLoginToggle.state = getLaunchAtLoginState() ? .on : .off
+            }
+        } else {
+            UserDefaults.standard.launchAtLoginEnabled = false
+            Self.launchAtLoginStatusCache = false
+            Self.didAttemptLaunchAtLoginStatusSync = true
+            launchAtLoginToggle.state = .off
+        }
     }
 }
-
